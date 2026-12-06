@@ -1,0 +1,38 @@
+{
+  "name": "fap-ingest",
+  "version": "0.1.0",
+  "private": true,
+  "description": "FAP local ingest CLI: converts comics (PDF) and videos on the owner's PC and uploads them straight to storage",
+  "bin": {
+    "fap-ingest": "dist/index.js"
+  },
+  "scripts": {
+    "ingest": "tsx src/index.ts",
+    "build": "tsc -p tsconfig.build.json",
+    "make-sample": "tsx src/makeSample.ts",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint src tests",
+    "test": "jest"
+  },
+  "dependencies": {
+    "cli-progress": "^3.12.0",
+    "commander": "^15.1.0",
+    "dotenv": "^18.0.10",
+    "sharp": "^0.35.6",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/cli-progress": "^3.11.6",
+    "@types/jest": "^30.0.0",
+    "@types/node": "^26.6.11",
+    "eslint": "^10.16.0",
+    "globals": "^17.15.0",
+    "jest": "^30.5.2",
+    "pdf-lib": "^1.17.1",
+    "ts-jest": "^29.4.15",
+    "tsx": "^4.23.15",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.74.0"
+  }
+}

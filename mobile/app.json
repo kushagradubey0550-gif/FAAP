@@ -1,0 +1,41 @@
+{
+  "expo": {
+    "name": "FAP",
+    "slug": "fap",
+    "version": "1.0.0",
+    "orientation": "default",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "automatic",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.fap.reader"
+    },
+    "android": {
+      "adaptiveIcon": {
+        "backgroundColor": "#ff6b4a",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false,
+      "package": "com.fap.reader"
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "plugins": [
+      "expo-image",
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash-icon.png",
+          "imageWidth": 180,
+          "resizeMode": "contain",
+          "backgroundColor": "#0d0f14"
+        }
+      ]
+    ],
+    "scheme": "fap",
+    "backgroundColor": "#0d0f14"
+  }
+}

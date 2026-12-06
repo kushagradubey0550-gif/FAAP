@@ -1,0 +1,40 @@
+# Local infrastructure.
+#   docker compose up -d mongo redis      → just the databases (backend runs on your machine)
+#   docker compose --profile full up -d   → databases + backend API in a container
+#
+# Note: Redis is not used yet (the PDF queue is in-process for the MVP); it is here
+# so switching the queue to BullMQ later needs no infra change.
+services:
+  mongo:
+    image: mongo:8
+    restart: unless-stopped
+    ports:
+      - '27017:27017'
+    volumes:
+      - mongo-data:/data/db
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    ports:
+      - '6379:6379'
+
+  backend:
+    profiles: ['full']
+    build: ./backend
+    restart: unless-stopped
+    env_file: ./backend/.env
+    environment:
+      MONGO_URI: mongodb://mongo:27017/fap
+      PDFTOPPM_PATH: pdftoppm
+      LOCAL_STORAGE_DIR: /app/storage
+    ports:
+      - '5000:5000'
+    volumes:
+      - backend-storage:/app/storage
+    depends_on:
+      - mongo
+
+volumes:
+  mongo-data:
+  backend-storage:

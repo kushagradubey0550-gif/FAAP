@@ -1,0 +1,21 @@
+node_modules/
+dist/
+coverage/
+.env
+.env.local
+*.log
+.DS_Store
+
+# backend local file storage (uploaded PDFs and generated pages)
+backend/storage/
+
+# expo
+mobile/.expo/
+mobile/android/
+mobile/ios/
+*.tsbuildinfo
+backend/.s3rver/
+
+# Firebase service account for push (backend FCM_SERVICE_ACCOUNT_JSON may point to a file)
+*firebase-adminsdk*.json
+fcm-service-account.json

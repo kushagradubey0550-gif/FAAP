@@ -14,6 +14,7 @@ import { ok } from '../utils/response';
 import { baseUrlOf } from '../utils/serializers';
 import { publicUrl } from '../services/storage';
 import { assertObjectId, paginationSchema, parse } from '../utils/validate';
+import { canSeeMature } from '../services/matureContent';
 
 /** A video counts as watched from this fraction on (same rule as the app). */
 const WATCHED_FRACTION = 0.95;
@@ -75,7 +76,10 @@ function progressFields(ep: VisibleEpisode, body: Fields) {
 async function visibleEpisodes(ids: string[]) {
   const valid = ids.filter((id) => Types.ObjectId.isValid(id));
   const episodes = await Episode.find({ _id: { $in: valid }, ...VISIBLE_EPISODE }).lean<VisibleEpisode[]>();
-  const published = await Series.find({ _id: { $in: [...new Set(episodes.map((e) => e.seriesId))] }, isPublished: true })
+  const published = await Series.find({
+    _id: { $in: [...new Set(episodes.map((e) => e.seriesId))] },
+    isPublished: true,
+  })
     .select('_id')
     .lean();
   const ok = new Set(published.map((s) => String(s._id)));
@@ -95,10 +99,13 @@ async function countReads(episodes: VisibleEpisode[]) {
 }
 
 /** API shape: the progress plus what a list row needs (titles, thumbnail). Drops entries for hidden episodes. */
-async function serializeProgressList(rows: (IProgress & { _id: unknown })[], base: string) {
+async function serializeProgressList(rows: (IProgress & { _id: unknown })[], base: string, req: Request) {
   const episodes = await visibleEpisodes(rows.map((r) => String(r.episodeId)));
-  const series = await Series.find({ _id: { $in: [...new Set([...episodes.values()].map((e) => e.seriesId))] } })
-    .select('title coverKey')
+  const series = await Series.find({
+    _id: { $in: [...new Set([...episodes.values()].map((e) => e.seriesId))] },
+    ...((await canSeeMature(req)) ? {} : { isMature: { $ne: true } }),
+  })
+    .select('title coverKey isMature')
     .lean();
   const seriesById = new Map(series.map((s) => [String(s._id), s]));
   const out = [];
@@ -111,6 +118,7 @@ async function serializeProgressList(rows: (IProgress & { _id: unknown })[], bas
       seriesId: String(ep.seriesId),
       seriesTitle: s.title,
       seriesCoverUrl: await publicUrl(s.coverKey, base),
+      seriesIsMature: s.isMature ?? false,
       contentType: ep.contentType ?? 'comic',
       number: ep.number,
       title: ep.title,
@@ -207,7 +215,7 @@ export async function syncProgress(req: Request, res: Response) {
   if (body.since) filter.updatedAt = { $gt: new Date(body.since) };
   const rows = await Progress.find(filter).sort({ updatedAt: -1 }).limit(MAX_LIST).lean();
   return ok(res, {
-    items: await serializeProgressList(rows, baseUrlOf(req)),
+    items: await serializeProgressList(rows, baseUrlOf(req), req),
     applied: ops.length,
     serverTime: serverTime.toISOString(),
   });
@@ -215,8 +223,11 @@ export async function syncProgress(req: Request, res: Response) {
 
 /** GET /progress/continue — unfinished episodes, newest first, one per series. */
 export async function continueList(req: Request, res: Response) {
-  const rows = await Progress.find({ userId: req.user!.id, completed: false }).sort({ updatedAt: -1 }).limit(100).lean();
-  const items = await serializeProgressList(rows, baseUrlOf(req));
+  const rows = await Progress.find({ userId: req.user!.id, completed: false })
+    .sort({ updatedAt: -1 })
+    .limit(100)
+    .lean();
+  const items = await serializeProgressList(rows, baseUrlOf(req), req);
   const seen = new Set<string>();
   const unique = items.filter((i) => (seen.has(i.seriesId) ? false : (seen.add(i.seriesId), true)));
   return ok(res, unique.slice(0, 12));
@@ -235,7 +246,7 @@ export async function history(req: Request, res: Response) {
       .lean(),
     Progress.countDocuments(filter),
   ]);
-  return ok(res, await serializeProgressList(rows, baseUrlOf(req)), {
+  return ok(res, await serializeProgressList(rows, baseUrlOf(req), req), {
     pagination: { page: q.page, limit: q.limit, total },
   });
 }

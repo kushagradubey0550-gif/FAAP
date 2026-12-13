@@ -41,26 +41,37 @@ async function createVideoEpisode(seriesId: Types.ObjectId, number = 1, override
 
 describe('registration and profile', () => {
   it('registers, signs in immediately and rejects a duplicate email', async () => {
-    const body = { name: 'Reader', email: 'New@Test.dev', password: 'long-enough-pw' };
+    const body = { name: 'Reader', email: 'New@Test.dev', password: 'long-enough-pw', dateOfBirth: '1995-04-20' };
     const res = await request(app).post('/api/auth/register').send(body);
     expect(res.status).toBe(201);
-    expect(res.body.data.user).toMatchObject({ name: 'Reader', email: 'new@test.dev', role: 'user' });
+    expect(res.body.data.user).toMatchObject({
+      name: 'Reader',
+      email: 'new@test.dev',
+      role: 'user',
+      dateOfBirth: '1995-04-20',
+      isAdult: true,
+      canSeeMature: false,
+    });
     expect(res.body.data.accessToken).toEqual(expect.any(String));
     expect(JSON.stringify(res.body)).not.toMatch(/passwordHash|refreshTokens|passwordReset/);
 
     const me = await request(app).get('/api/me').set(auth(res.body.data.accessToken));
     expect(me.body.data.email).toBe('new@test.dev');
 
-    const dup = await request(app).post('/api/auth/register').send({ ...body, email: 'new@test.dev' });
+    const dup = await request(app)
+      .post('/api/auth/register')
+      .send({ ...body, email: 'new@test.dev' });
     expect(dup.status).toBe(409);
   });
 
   it('validates registration (short password, bad email) and never lets users pick a role', async () => {
-    const short = await request(app).post('/api/auth/register').send({ name: 'A', email: 'a@test.dev', password: 'short' });
+    const short = await request(app)
+      .post('/api/auth/register')
+      .send({ name: 'A', email: 'a@test.dev', password: 'short' });
     expect(short.status).toBe(400);
     const res = await request(app)
       .post('/api/auth/register')
-      .send({ name: 'A', email: 'a@test.dev', password: 'long-enough-pw', role: 'admin' });
+      .send({ name: 'A', email: 'a@test.dev', password: 'long-enough-pw', dateOfBirth: '2000-01-01', role: 'admin' });
     expect(res.status).toBe(201);
     expect(res.body.data.user.role).toBe('user');
   });
@@ -81,11 +92,17 @@ describe('registration and profile', () => {
       dataSaver: false,
     });
 
-    const cleared = await request(app).patch('/api/me').set(auth(token)).send({ settings: { readingMode: null } });
+    const cleared = await request(app)
+      .patch('/api/me')
+      .set(auth(token))
+      .send({ settings: { readingMode: null } });
     expect(cleared.body.data.settings.readingMode).toBeNull();
     expect(cleared.body.data.settings.theme).toBe('light');
 
-    const bad = await request(app).patch('/api/me').set(auth(token)).send({ settings: { theme: 'neon' } });
+    const bad = await request(app)
+      .patch('/api/me')
+      .set(auth(token))
+      .send({ settings: { theme: 'neon' } });
     expect(bad.status).toBe(400);
   });
 });
@@ -114,8 +131,12 @@ describe('password reset', () => {
 
     // Old refresh token no longer works; new password does; old password doesn't; code is single-use.
     expect((await request(app).post('/api/auth/refresh').send({ refreshToken: old.refreshToken })).status).toBe(401);
-    expect((await request(app).post('/api/auth/login').send({ email: user.email, password: 'brand-new-password' })).status).toBe(200);
-    expect((await request(app).post('/api/auth/login').send({ email: user.email, password: PASSWORD })).status).toBe(401);
+    expect(
+      (await request(app).post('/api/auth/login').send({ email: user.email, password: 'brand-new-password' })).status,
+    ).toBe(200);
+    expect((await request(app).post('/api/auth/login').send({ email: user.email, password: PASSWORD })).status).toBe(
+      401,
+    );
     const again = await request(app)
       .post('/api/auth/reset-password')
       .send({ email: user.email, code, password: 'another-password' });
@@ -138,10 +159,14 @@ describe('password reset', () => {
     const code = codeFromOutbox()!;
     const wrong = code === '000000' ? '111111' : '000000';
     for (let i = 0; i < 5; i++) {
-      const r = await request(app).post('/api/auth/reset-password').send({ email: user.email, code: wrong, password: 'whatever-123' });
+      const r = await request(app)
+        .post('/api/auth/reset-password')
+        .send({ email: user.email, code: wrong, password: 'whatever-123' });
       expect(r.status).toBe(400);
     }
-    const right = await request(app).post('/api/auth/reset-password').send({ email: user.email, code, password: 'whatever-123' });
+    const right = await request(app)
+      .post('/api/auth/reset-password')
+      .send({ email: user.email, code, password: 'whatever-123' });
     expect(right.status).toBe(400);
   });
 });
@@ -187,7 +212,9 @@ describe('progress', () => {
 
     const { token } = await signedInUser();
     const draft = await createEpisodeWithPages(series._id, { number: 2, publishStatus: 'draft' });
-    expect((await request(app).put(`/api/progress/${draft._id}`).set(auth(token)).send({ lastPage: 0 })).status).toBe(404);
+    expect((await request(app).put(`/api/progress/${draft._id}`).set(auth(token)).send({ lastPage: 0 })).status).toBe(
+      404,
+    );
   });
 
   it('syncs a device: newer writes win, older ones are ignored, and the server list comes back', async () => {
@@ -212,14 +239,25 @@ describe('progress', () => {
     expect(res.status).toBe(200);
     expect(res.body.data.applied).toBe(1);
     expect(res.body.data.serverTime).toEqual(expect.any(String));
-    const items = res.body.data.items as { episodeId: string; lastPage: number; lastPositionSec: number; seriesTitle: string }[];
+    const items = res.body.data.items as {
+      episodeId: string;
+      lastPage: number;
+      lastPositionSec: number;
+      seriesTitle: string;
+    }[];
     expect(items).toHaveLength(2);
     expect(items.find((i) => i.episodeId === String(comic._id))!.lastPage).toBe(5);
-    expect(items.find((i) => i.episodeId === String(video._id))).toMatchObject({ lastPositionSec: 30, seriesTitle: 'Synced' });
+    expect(items.find((i) => i.episodeId === String(video._id))).toMatchObject({
+      lastPositionSec: 30,
+      seriesTitle: 'Synced',
+    });
     expect(await Progress.countDocuments({ userId: user._id })).toBe(2);
 
     // `since` returns only later changes.
-    const later = await request(app).post('/api/progress/sync').set(auth(token)).send({ since: res.body.data.serverTime });
+    const later = await request(app)
+      .post('/api/progress/sync')
+      .set(auth(token))
+      .send({ since: res.body.data.serverTime });
     expect(later.body.data.items).toHaveLength(0);
   });
 

@@ -10,7 +10,8 @@ const LIMIT = 20;
 
 /**
  * Reader accounts: search, ban / unban (banning signs them out everywhere and stops push), and delete
- * (for readers who ask by email, e.g. after uninstalling; the app has its own Delete account).
+ * (for readers who ask by email, e.g. after uninstalling; the app has its own Delete account), and correct a
+ * reader's date of birth (readers can only add it once; it decides who may see mature content).
  */
 export function UsersPage() {
   const qc = useQueryClient();
@@ -34,6 +35,30 @@ export function UsersPage() {
       void qc.invalidateQueries({ queryKey: ['admin-users'] });
     },
   });
+  const dob = useMutation({
+    mutationFn: (v: { u: AdminUser; dateOfBirth: string | null }) => usersApi.setDateOfBirth(v.u.id, v.dateOfBirth),
+    onSuccess: (_r, v) => {
+      setDeleted(
+        v.dateOfBirth
+          ? `Saved ${v.u.email}'s date of birth (${v.dateOfBirth}).`
+          : `Removed ${v.u.email}'s date of birth; the app asks for it again before showing mature content.`,
+      );
+      void qc.invalidateQueries({ queryKey: ['admin-users'] });
+    },
+  });
+  const editDob = (u: AdminUser) => {
+    setDeleted(null);
+    const typed = prompt(
+      `Date of birth for ${u.name} (YYYY-MM-DD). Leave empty to remove it.
+
+Readers can't change it themselves, so only correct it when they ask and you're satisfied it's right.`,
+      u.dateOfBirth ?? '',
+    );
+    if (typed === null) return;
+    const value = typed.trim();
+    if (value && !/^\d{4}-\d{2}-\d{2}$/.test(value)) return alert('Use the format YYYY-MM-DD, e.g. 1995-04-20.');
+    dob.mutate({ u, dateOfBirth: value || null });
+  };
   const confirmDelete = (u: AdminUser) => {
     setDeleted(null);
     const typed = prompt(
@@ -86,7 +111,9 @@ Type the email address to confirm:`,
                 ? errorMessage(ban.error)
                 : remove.error
                   ? errorMessage(remove.error)
-                  : null
+                  : dob.error
+                    ? errorMessage(dob.error)
+                    : null
           }
         />
         {deleted && <div className="info-box">{deleted}</div>}
@@ -101,6 +128,7 @@ Type the email address to confirm:`,
                   <th>Email</th>
                   <th>Joined</th>
                   <th>Last active</th>
+                  <th>Age</th>
                   <th className="num">Comments</th>
                   <th />
                 </tr>
@@ -115,6 +143,29 @@ Type the email address to confirm:`,
                     <td className="muted">{u.email}</td>
                     <td className="muted">{new Date(u.createdAt).toLocaleDateString()}</td>
                     <td className="muted">{u.lastActiveAt ? timeAgo(u.lastActiveAt) : '—'}</td>
+                    <td className="nowrap">
+                      {u.role === 'admin' ? (
+                        <span className="muted">—</span>
+                      ) : (
+                        <button
+                          className="link-btn"
+                          title={
+                            u.dateOfBirth
+                              ? `Born ${u.dateOfBirth}. Click to correct.`
+                              : 'No date of birth yet. Click to add.'
+                          }
+                          disabled={dob.isPending}
+                          onClick={() => editDob(u)}
+                        >
+                          {u.age ?? 'Not set'}
+                        </button>
+                      )}
+                      {u.showMature && (u.age ?? 0) >= 18 && (
+                        <span className="badge badge-failed" title="Sees mature (18+) series">
+                          18+
+                        </span>
+                      )}
+                    </td>
                     <td className="num">{u.comments}</td>
                     <td style={{ textAlign: 'right' }}>
                       {u.role !== 'admin' && (

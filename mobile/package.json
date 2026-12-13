@@ -50,7 +50,9 @@
     "android": "expo start --android",
     "ios": "expo start --ios",
     "web": "expo start --web",
-    "lint": "expo lint"
+    "lint": "expo lint",
+    "phone": "node scripts/phone.cjs --start",
+    "phone:reverse": "node scripts/phone.cjs"
   },
   "private": true
 }

@@ -12,6 +12,7 @@ import { pushConfigured } from '../services/push';
 import { ok } from '../utils/response';
 import { baseUrlOf } from '../utils/serializers';
 import { assertObjectId, paginationSchema, parse } from '../utils/validate';
+import { matureSeriesExclusion } from '../services/matureContent';
 
 const MAX_DEVICES = 10;
 const INBOX_LIMIT = 50;
@@ -39,9 +40,12 @@ export async function removeToken(req: Request, res: Response) {
 
 async function serialize(list: (INotification & { _id: Types.ObjectId })[], base: string, readAt?: Date) {
   const series = await Series.find({ _id: { $in: list.map((n) => n.seriesId).filter(Boolean) } })
-    .select('coverKey')
+    .select('coverKey isMature')
     .lean();
-  const covers = new Map(await Promise.all(series.map(async (s) => [String(s._id), await publicUrl(s.coverKey, base)] as const)));
+  const covers = new Map(
+    await Promise.all(series.map(async (s) => [String(s._id), await publicUrl(s.coverKey, base)] as const)),
+  );
+  const mature = new Set(series.filter((s) => s.isMature).map((s) => String(s._id)));
   return list.map((n) => ({
     id: String(n._id),
     type: n.type,
@@ -51,6 +55,8 @@ async function serialize(list: (INotification & { _id: Types.ObjectId })[], base
     episodeId: n.episodeId ? String(n.episodeId) : null,
     contentType: n.contentType ?? null,
     imageUrl: n.seriesId ? (covers.get(String(n.seriesId)) ?? null) : null,
+    /** The image is a mature series' cover (the app blurs it until the reader confirms). */
+    isMature: n.seriesId ? mature.has(String(n.seriesId)) : false,
     url: deepLink(n),
     createdAt: n.createdAt,
     read: readAt ? n.createdAt <= readAt : false,
@@ -75,6 +81,7 @@ export async function inbox(req: Request, res: Response) {
   } else {
     filter = { audience: 'all', createdAt: { $gte: new Date(Date.now() - GUEST_WINDOW_MS) } };
   }
+  Object.assign(filter, await matureSeriesExclusion(req));
   const list = await Notification.find(filter).sort({ createdAt: -1 }).limit(INBOX_LIMIT).lean();
   const items = await serialize(list, baseUrlOf(req), readAt);
   return ok(res, { items, unread: userId ? items.filter((i) => !i.read).length : 0 });
@@ -106,7 +113,11 @@ export async function adminBroadcast(req: Request, res: Response) {
 export async function adminList(req: Request, res: Response) {
   const q = parse(paginationSchema, req.query);
   const [list, total] = await Promise.all([
-    Notification.find().sort({ createdAt: -1 }).skip((q.page - 1) * q.limit).limit(q.limit).lean(),
+    Notification.find()
+      .sort({ createdAt: -1 })
+      .skip((q.page - 1) * q.limit)
+      .limit(q.limit)
+      .lean(),
     Notification.countDocuments(),
   ]);
   const items = await serialize(list, baseUrlOf(req));

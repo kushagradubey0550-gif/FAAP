@@ -933,3 +933,18 @@ blockquote.comment-text {
 .mono {
   font-family: ui-monospace, Consolas, monospace;
 }
+
+/* A button that looks like a link (e.g. the age cell on Users). */
+.link-btn {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--info);
+  text-decoration: underline dotted;
+  cursor: pointer;
+  font: inherit;
+}
+.link-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}

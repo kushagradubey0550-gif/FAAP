@@ -12,6 +12,8 @@ export interface ProgressEntry {
   episodeId: string;
   seriesId: string;
   seriesTitle: string;
+  /** Mature (18+) series: hidden from lists unless the account may see it, thumbnail blurred until confirmed. */
+  seriesIsMature?: boolean;
   contentType: ContentType;
   number: number;
   title: string;
@@ -44,6 +46,7 @@ function base(ep: EpisodeDetail) {
     episodeId: ep.id,
     seriesId: ep.series.id,
     seriesTitle: ep.series.title,
+    seriesIsMature: ep.series.isMature ?? false,
     contentType: ep.contentType,
     number: ep.number,
     title: ep.title,
@@ -64,6 +67,7 @@ function fromServer(i: ServerProgressItem): ProgressEntry {
     episodeId: i.episodeId,
     seriesId: i.seriesId,
     seriesTitle: i.seriesTitle,
+    seriesIsMature: i.seriesIsMature ?? false,
     contentType: i.contentType,
     number: i.number,
     title: i.title,
@@ -167,10 +171,10 @@ export function progressFraction(e: ProgressEntry | undefined): number {
 }
 
 /** Unfinished episodes, newest first, one per series. */
-export function continueList(entries: Record<string, ProgressEntry>, limit = 12): ProgressEntry[] {
+export function continueList(entries: Record<string, ProgressEntry>, limit = 12, allowMature = false): ProgressEntry[] {
   const seen = new Set<string>();
   return Object.values(entries)
-    .filter((e) => !e.completed)
+    .filter((e) => !e.completed && (allowMature || !e.seriesIsMature))
     .sort((a, b) => b.updatedAt - a.updatedAt)
     .filter((e) => (seen.has(e.seriesId) ? false : (seen.add(e.seriesId), true)))
     .slice(0, limit);

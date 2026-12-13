@@ -6,10 +6,11 @@
  */
 import path from 'node:path';
 import { Command } from 'commander';
+import { egressAdvice, youtubeHelp } from './advice';
 import { api } from './api';
 import { ingestComic } from './comic';
 import { ingestFolder } from './folder';
-import { config } from './config';
+import { config, envFileName, loadEnvFile, parseVideoSource } from './config';
 import { requireSeries, type Outcome, type RunOptions } from './episodes';
 import { StateStore } from './state';
 import { formatBytes, formatDuration, log, table } from './util';
@@ -20,7 +21,14 @@ const program = new Command()
   .description('Convert comics/videos on this PC and upload them straight to storage')
   .option('--dry-run', 'show what would be converted/uploaded and the estimated size', false)
   .option('--force', 're-ingest episodes that are already ready', false)
-  .option('--publish', 'publish episodes after a successful ingest', false);
+  .option('--publish', 'publish episodes after a successful ingest', false)
+  .option('--env <name>', 'settings file: .env.<name> instead of .env (e.g. --env production)')
+  .hook('preAction', () => {
+    const { env } = program.opts<{ env?: string }>();
+    loadEnvFile(env);
+    // Always say where this run is going, so production is never hit by accident.
+    console.error(`→ API ${config().API_URL}  (${envFileName()})`);
+  });
 
 const runOpts = (): RunOptions => {
   const o = program.opts<{ dryRun: boolean; force: boolean; publish: boolean }>();
@@ -89,24 +97,25 @@ program
   .description('compress one video and upload it (or record a YouTube id)')
   .requiredOption('--series <slug>', 'series slug')
   .requiredOption('--episode <n>', 'episode number', Number)
-  .option('--file <video>', 'video file (required for --source r2)')
+  .option('--file <video>', 'video file (required for --source storage; optional thumbnail source for youtube)')
   .option('--title <title>', 'episode title')
-  .option('--source <source>', 'r2 | youtube', 'r2')
+  .option('--source <source>', 'storage | youtube (default: DEFAULT_VIDEO_SOURCE in the env file)')
   .option('--youtube-id <id>', 'YouTube video id or URL (for --source youtube)')
   .option('--target-mb <n>', 'two-pass encode to roughly this size', Number)
-  .option('--allow-over-budget', 'upload even if it exceeds R2_BUDGET_GB', false)
+  .option('--allow-over-budget', 'upload even if it exceeds the storage budget', false)
   .action(
     async (o: {
       series: string;
       episode: number;
       file?: string;
       title?: string;
-      source: string;
+      source?: string;
       youtubeId?: string;
       targetMb?: number;
       allowOverBudget: boolean;
     }) => {
-      if (o.source !== 'r2' && o.source !== 'youtube') throw new Error('--source must be r2 or youtube');
+      const source = o.youtubeId ? 'youtube' : o.source ? parseVideoSource(o.source) : config().DEFAULT_VIDEO_SOURCE;
+      if (source === 'youtube' && !o.youtubeId) throw new Error(youtubeHelp(o.file ?? 'the video'));
       const state = new StateStore(config().stateFile);
       const series = await requireSeries(o.series);
       const outcome = await guarded(o.series, 'video', o.episode, () =>
@@ -116,7 +125,7 @@ program
             number: o.episode,
             title: o.title ?? `Episode ${o.episode}`,
             file: o.file ? path.resolve(o.file) : undefined,
-            source: o.source as 'r2' | 'youtube',
+            source,
             youtubeId: o.youtubeId,
             targetMb: o.targetMb,
             allowOverBudget: o.allowOverBudget,
@@ -135,24 +144,35 @@ program
   .requiredOption('--dir <dir>', 'content folder')
   .option('--series <slug>', 'only this series')
   .option('--only <kind>', 'comics | videos')
+  .option('--source <source>', 'storage | youtube for videos without "youtubeId"/"source" in their ep-NNN.json')
   .option('--target-mb <n>', 'two-pass encode each video to roughly this size', Number)
-  .option('--allow-over-budget', 'upload even if it exceeds R2_BUDGET_GB', false)
-  .action(async (o: { dir: string; series?: string; only?: string; targetMb?: number; allowOverBudget: boolean }) => {
-    if (o.only && o.only !== 'comics' && o.only !== 'videos') throw new Error('--only must be comics or videos');
-    const state = new StateStore(config().stateFile);
-    const outcomes = await ingestFolder(o.dir, state, {
-      ...runOpts(),
-      series: o.series,
-      only: o.only as 'comics' | 'videos' | undefined,
-      targetMb: o.targetMb,
-      allowOverBudget: o.allowOverBudget,
-    });
-    process.exitCode = summarize(outcomes);
-  });
+  .option('--allow-over-budget', 'upload even if it exceeds the storage budget', false)
+  .action(
+    async (o: {
+      dir: string;
+      series?: string;
+      only?: string;
+      source?: string;
+      targetMb?: number;
+      allowOverBudget: boolean;
+    }) => {
+      if (o.only && o.only !== 'comics' && o.only !== 'videos') throw new Error('--only must be comics or videos');
+      const state = new StateStore(config().stateFile);
+      const outcomes = await ingestFolder(o.dir, state, {
+        ...runOpts(),
+        series: o.series,
+        only: o.only as 'comics' | 'videos' | undefined,
+        videoSource: o.source ? parseVideoSource(o.source) : config().DEFAULT_VIDEO_SOURCE,
+        targetMb: o.targetMb,
+        allowOverBudget: o.allowOverBudget,
+      });
+      process.exitCode = summarize(outcomes);
+    },
+  );
 
 program
   .command('usage')
-  .description('storage used vs R2_BUDGET_GB (warns at 80% and 95%)')
+  .description('storage used vs the storage budget (warns at 80% and 95%), and B2 download allowance')
   .action(async () => {
     const u = await api.usage();
     console.log(
@@ -161,7 +181,7 @@ program
         [
           ['comics', formatBytes(u.breakdown.comics.bytes), u.breakdown.comics.episodes],
           [
-            'videos (R2)',
+            'videos (storage)',
             formatBytes(u.breakdown.videos.bytes),
             u.breakdown.videos.episodes - u.breakdown.videos.youtubeEpisodes,
           ],
@@ -174,6 +194,7 @@ program
     if (u.level === 'critical')
       log.warn(`storage is at ${u.percent}% (≥ ${u.thresholds.criticalPercent}%): move videos to YouTube`);
     else if (u.level === 'warning') log.warn(`storage is at ${u.percent}% (≥ ${u.thresholds.warningPercent}%)`);
+    for (const line of egressAdvice(u)) log.warn(line);
   });
 
 program

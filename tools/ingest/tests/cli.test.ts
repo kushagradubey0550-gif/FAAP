@@ -8,7 +8,9 @@ process.env.VIDEO_CRF = '28';
 process.env.VIDEO_PRESET = 'slow';
 process.env.AUDIO_BITRATE = '96k';
 
-import { planBudget, scanContent } from '../src/folder';
+import { egressAdvice, youtubeHelp } from '../src/advice';
+import { parseVideoSource } from '../src/config';
+import { planBudget, scanContent, videoSourceFor } from '../src/folder';
 import { StateStore } from '../src/state';
 import { compressArgs } from '../src/video';
 
@@ -49,6 +51,20 @@ describe('scanContent', () => {
       [1, true, null],
       [2, false, 'dQw4w9WgXcQ'],
     ]);
+    expect(plan!.skipped).toEqual([]);
+  });
+
+  it('lists media files that are not named ep-<number> instead of dropping them silently', async () => {
+    write('my-series/series.json', JSON.stringify({ title: 'My Series' }));
+    write('my-series/comics/Episode 1 final.pdf');
+    write('my-series/comics/notes.txt');
+    write('my-series/videos/My_Video_01.mp4');
+    write('my-series/videos/ep-001.mp4');
+
+    const [plan] = await scanContent(tmp);
+    expect(plan!.comics).toHaveLength(0);
+    expect(plan!.videos.map((v) => v.number)).toEqual([1]);
+    expect(plan!.skipped.map((f) => path.basename(f)).sort()).toEqual(['Episode 1 final.pdf', 'My_Video_01.mp4']);
   });
 
   it('rejects bad series folders and metadata with a clear message', async () => {
@@ -129,5 +145,65 @@ describe('StateStore', () => {
     const file = path.join(tmp, 'state.json');
     fs.writeFileSync(file, '{ nope');
     expect(() => new StateStore(file)).toThrow(/delete it to start fresh/);
+  });
+});
+
+describe('video source', () => {
+  it('accepts storage/youtube (and the old r2 name) and rejects anything else', () => {
+    expect(parseVideoSource('youtube')).toBe('youtube');
+    expect(parseVideoSource('Storage')).toBe('r2');
+    expect(parseVideoSource('r2')).toBe('r2');
+    expect(parseVideoSource('b2')).toBe('r2');
+    expect(() => parseVideoSource('vimeo')).toThrow(/youtube or storage/);
+  });
+
+  it('uses the youtubeId first, then the episode\'s "source", then the run default', () => {
+    const ep = (meta: object) => ({ number: 1, file: 'ep-001.mp4', meta });
+    expect(videoSourceFor(ep({ youtubeId: 'abc' }), 'r2')).toBe('youtube');
+    expect(videoSourceFor(ep({ source: 'storage' }), 'youtube')).toBe('r2');
+    expect(videoSourceFor(ep({ source: 'youtube' }), 'r2')).toBe('youtube');
+    expect(videoSourceFor(ep({}), 'youtube')).toBe('youtube');
+    expect(videoSourceFor(ep({}), 'r2')).toBe('r2');
+  });
+
+  it('reads "source" from ep-NNN.json', async () => {
+    write('s/series.json', JSON.stringify({ title: 'S' }));
+    write('s/videos/ep-001.mp4');
+    write('s/videos/ep-001.json', JSON.stringify({ source: 'storage' }));
+    const [plan] = await scanContent(tmp);
+    expect(plan!.videos[0]!.meta.source).toBe('storage');
+  });
+
+  it('explains how to put a video on YouTube', () => {
+    const msg = youtubeHelp('videos/ep-001.mp4');
+    expect(msg).toMatch(/Unlisted/);
+    expect(msg).toMatch(/"youtubeId"/);
+    expect(msg).toMatch(/--source storage/);
+  });
+});
+
+describe('egressAdvice (Backblaze B2 downloads)', () => {
+  const usage = (provider: string, videos = { bytes: 0, episodes: 0, youtubeEpisodes: 0 }) => ({
+    usedBytes: 1024 ** 3,
+    budgetBytes: 9 * 1024 ** 3,
+    budgetGb: 9,
+    provider,
+    freeEgressBytesPerMonth: provider === 'b2' ? 3 * 1024 ** 3 : null,
+    percent: 11,
+    level: 'ok' as const,
+    thresholds: { warningPercent: 80, criticalPercent: 95 },
+    breakdown: { comics: { bytes: 400 * 1024 ** 2, episodes: 100 }, videos, images: { bytes: 0 } },
+  });
+
+  it('says nothing for other providers', () => {
+    expect(egressAdvice(usage('r2'))).toEqual([]);
+  });
+
+  it('shows the monthly allowance, comic reads and video views that fit on B2', () => {
+    const lines = egressAdvice(usage('b2', { bytes: 600 * 1024 ** 2, episodes: 31, youtubeEpisodes: 1 })).join('\n');
+    expect(lines).toMatch(/3× what you store, about 3\.00 GB a month/);
+    expect(lines).toMatch(/about 768 first-time reads a month/); // 3 GB / 4 MB
+    expect(lines).toMatch(/30 in storage, ~20\.0 MB per full view → only about 153 views/);
+    expect(lines).toMatch(/Move them to YouTube/);
   });
 });

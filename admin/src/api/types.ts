@@ -37,6 +37,8 @@ export interface Series {
   readingDirection: ReadingDirection;
   isFeatured: boolean;
   isPublished: boolean;
+  /** 18+: only adults who turned on "Show mature content" see it in the app. */
+  isMature: boolean;
   episodeCount: number;
   /** Maintained by the server from published episodes (read-only). */
   hasComics: boolean;
@@ -49,7 +51,15 @@ export interface Series {
 
 export type SeriesInput = Pick<
   Series,
-  'title' | 'description' | 'genres' | 'status' | 'readingMode' | 'readingDirection' | 'isFeatured' | 'isPublished'
+  | 'title'
+  | 'description'
+  | 'genres'
+  | 'status'
+  | 'readingMode'
+  | 'readingDirection'
+  | 'isFeatured'
+  | 'isPublished'
+  | 'isMature'
 >;
 
 export interface Episode {
@@ -203,6 +213,10 @@ export interface AdminUser {
   email: string;
   role: User['role'];
   isBanned: boolean;
+  /** YYYY-MM-DD; null for older accounts that haven't added it. */
+  dateOfBirth: string | null;
+  age: number | null;
+  showMature: boolean;
   createdAt: string;
   lastActiveAt: string | null;
   comments: number;

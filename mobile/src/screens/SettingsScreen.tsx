@@ -3,13 +3,16 @@ import { Image } from 'expo-image';
 import type { ReactNode } from 'react';
 import { Alert, Linking, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
+import { useQueryClient } from '@tanstack/react-query';
+import { useState } from 'react';
 import type { ReadingDirection, ReadingMode } from '../api/types';
-import { updateSettings } from '../services/account';
+import { setShowMature, updateSettings } from '../services/account';
 import { pushSupported, registerPush } from '../services/push';
 import { useAuth } from '../store/auth';
 import { totalDownloadedBytes, useDownloads } from '../store/downloads';
 import { useSettings, type ThemePref } from '../store/settings';
 import { font, makeStyles, radius, spacing, useColors } from '../theme';
+import { ADULT_AGE } from '../utils/age';
 import { formatBytes } from '../utils/format';
 
 const THEMES: { key: ThemePref; label: string }[] = [
@@ -32,6 +35,9 @@ export function SettingsScreen() {
   const styles = useStyles();
   const s = useSettings();
   const signedIn = useAuth((st) => !!st.refreshToken);
+  const user = useAuth((st) => st.user);
+  const queryClient = useQueryClient();
+  const [matureBusy, setMatureBusy] = useState(false);
   const navigation = useNavigation();
   const downloads = useDownloads((st) => st.items);
   const downloadCount = Object.values(downloads).filter((d) => d.status === 'done').length;
@@ -44,7 +50,42 @@ export function SettingsScreen() {
         { text: 'Not now', style: 'cancel' },
         { text: 'Open settings', onPress: () => void Linking.openSettings() },
       ]);
-    else Alert.alert("Couldn't turn on notifications", 'Push needs the Firebase setup in this build (see mobile/README.md).');
+    else
+      Alert.alert(
+        "Couldn't turn on notifications",
+        'Push needs the Firebase setup in this build (see mobile/README.md).',
+      );
+  };
+
+  const showMature = signedIn && !!user?.settings.showMature && !!user?.canSeeMature;
+  const matureDetail = !signedIn
+    ? `Adults only (${ADULT_AGE}+). Sign in to turn it on.`
+    : !user?.dateOfBirth
+      ? `Adults only (${ADULT_AGE}+). You'll be asked for your date of birth once.`
+      : !user.isAdult && user.role !== 'admin'
+        ? `Available from age ${ADULT_AGE}.`
+        : 'Mature series appear with blurred covers until you tap one to show it.';
+  const toggleMature = async (on: boolean) => {
+    if (!signedIn) {
+      Alert.alert('Sign in first', `Mature content is for adults (${ADULT_AGE}+) with an account.`, [
+        { text: 'Not now', style: 'cancel' },
+        { text: 'Sign in', onPress: () => navigation.navigate('Login') },
+      ]);
+      return;
+    }
+    if (on && !user?.dateOfBirth && user?.role !== 'admin') return navigation.navigate('DateOfBirth');
+    if (on && !user?.isAdult && user?.role !== 'admin') {
+      Alert.alert('Not available', `Mature content is only available from age ${ADULT_AGE}.`);
+      return;
+    }
+    setMatureBusy(true);
+    try {
+      await setShowMature(on, queryClient);
+    } catch (err) {
+      Alert.alert("Couldn't change the setting", (err as Error).message);
+    } finally {
+      setMatureBusy(false);
+    }
   };
 
   const clearCache = () =>
@@ -74,6 +115,16 @@ export function SettingsScreen() {
           options={DIRECTIONS}
           value={s.readingDirection}
           onChange={(readingDirection) => updateSettings({ readingDirection })}
+        />
+      </Section>
+
+      <Section title="Content" note={signedIn ? 'Saved to your account.' : undefined}>
+        <Toggle
+          label={`Show mature content (${ADULT_AGE}+)`}
+          detail={matureDetail}
+          value={showMature}
+          disabled={matureBusy || (signedIn && !!user?.dateOfBirth && !user.isAdult && user.role !== 'admin')}
+          onChange={(on) => void toggleMature(on)}
         />
       </Section>
 
@@ -185,7 +236,13 @@ function Segmented<K>(props: { options: { key: K; label: string }[]; value: K; o
   );
 }
 
-function Toggle(props: { label: string; detail?: string; value: boolean; onChange: (v: boolean) => void }) {
+function Toggle(props: {
+  label: string;
+  detail?: string;
+  value: boolean;
+  disabled?: boolean;
+  onChange: (v: boolean) => void;
+}) {
   const styles = useStyles();
   const c = useColors();
   return (
@@ -196,6 +253,7 @@ function Toggle(props: { label: string; detail?: string; value: boolean; onChang
       </View>
       <Switch
         value={props.value}
+        disabled={props.disabled}
         onValueChange={props.onChange}
         trackColor={{ true: c.accent, false: c.border }}
         thumbColor="#fff"
@@ -210,7 +268,13 @@ const useStyles = makeStyles((c) =>
     content: { padding: spacing.lg, gap: spacing.xl, paddingBottom: spacing.xxl * 2 },
     flex: { flex: 1 },
     section: { gap: spacing.sm },
-    sectionTitle: { color: c.textMuted, fontSize: font.xs, fontWeight: '800', letterSpacing: 1, textTransform: 'uppercase' },
+    sectionTitle: {
+      color: c.textMuted,
+      fontSize: font.xs,
+      fontWeight: '800',
+      letterSpacing: 1,
+      textTransform: 'uppercase',
+    },
     card: { backgroundColor: c.surface, borderRadius: radius.lg, padding: spacing.md, gap: spacing.md },
     note: { color: c.textFaint, fontSize: font.xs, lineHeight: 16 },
     label: { color: c.text, fontSize: font.sm, fontWeight: '600' },

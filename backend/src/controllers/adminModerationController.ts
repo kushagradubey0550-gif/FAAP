@@ -12,6 +12,7 @@ import { ok } from '../utils/response';
 import { assertObjectId, paginationSchema, parse } from '../utils/validate';
 import { deleteAccount } from '../services/accountDeletion';
 import { deleteComment, serializeComments, setHidden } from './commentController';
+import { ageOf, dateOfBirthSchema, toIsoDate } from '../utils/age';
 
 type CommentLike = { _id: Types.ObjectId; episodeId: Types.ObjectId; seriesId: Types.ObjectId };
 
@@ -208,6 +209,9 @@ export async function users(req: Request, res: Response) {
     email: u.email,
     role: u.role,
     isBanned: u.isBanned,
+    dateOfBirth: toIsoDate(u.dateOfBirth),
+    age: u.dateOfBirth ? ageOf(u.dateOfBirth) : null,
+    showMature: u.settings?.showMature ?? false,
     createdAt: u.createdAt,
     lastActiveAt: u.lastActiveAt ?? null,
     comments: counts.get(String(u._id)) ?? 0,
@@ -227,6 +231,26 @@ export async function ban(req: Request, res: Response) {
  * the app. For readers who ask by email (e.g. after uninstalling). Signed-in admins only, not the
  * ingest key; admin accounts can't be deleted here.
  */
+/**
+ * PATCH /admin/users/:id/date-of-birth {dateOfBirth: 'YYYY-MM-DD' | null} — corrects a reader's date of birth
+ * (readers can only add it once). null removes it, so they're asked again before seeing mature content.
+ */
+export async function setDateOfBirth(req: Request, res: Response) {
+  const id = assertObjectId(String(req.params.id), 'User');
+  const { dateOfBirth } = parse(z.object({ dateOfBirth: dateOfBirthSchema.nullable() }), req.body);
+  const user = await User.findByIdAndUpdate(
+    id,
+    dateOfBirth ? { $set: { dateOfBirth } } : { $unset: { dateOfBirth: '' } },
+    { returnDocument: 'after' },
+  ).lean();
+  if (!user) throw AppError.notFound('User not found');
+  return ok(
+    res,
+    { id, dateOfBirth: toIsoDate(user.dateOfBirth), age: user.dateOfBirth ? ageOf(user.dateOfBirth) : null },
+    { message: 'Date of birth saved' },
+  );
+}
+
 export async function removeUser(req: Request, res: Response) {
   if (req.user?.via === 'ingest-key') throw AppError.forbidden('Sign in as an admin to delete accounts');
   const id = assertObjectId(String(req.params.id), 'User');

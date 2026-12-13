@@ -7,6 +7,7 @@ import { APP_NAME } from '../config';
 import { ForgotPasswordScreen } from '../screens/auth/ForgotPasswordScreen';
 import { BadgesScreen } from '../screens/BadgesScreen';
 import { BlockedUsersScreen } from '../screens/BlockedUsersScreen';
+import { DateOfBirthScreen } from '../screens/DateOfBirthScreen';
 import { DeleteAccountScreen } from '../screens/DeleteAccountScreen';
 import { PageScreen } from '../screens/PageScreen';
 import { CommentsScreen } from '../screens/CommentsScreen';
@@ -61,10 +62,22 @@ function MainTabs() {
           tabBarIcon: tabIcon('home', 'home-outline'),
         }}
       />
-      <Tabs.Screen name="Library" component={LibraryScreen} options={{ tabBarIcon: tabIcon('search', 'search-outline') }} />
-      <Tabs.Screen name="Favorites" component={FavoritesScreen} options={{ tabBarIcon: tabIcon('heart', 'heart-outline') }} />
+      <Tabs.Screen
+        name="Library"
+        component={LibraryScreen}
+        options={{ tabBarIcon: tabIcon('search', 'search-outline') }}
+      />
+      <Tabs.Screen
+        name="Favorites"
+        component={FavoritesScreen}
+        options={{ tabBarIcon: tabIcon('heart', 'heart-outline') }}
+      />
       <Tabs.Screen name="History" component={HistoryScreen} options={{ tabBarIcon: tabIcon('time', 'time-outline') }} />
-      <Tabs.Screen name="Profile" component={ProfileScreen} options={{ tabBarIcon: tabIcon('person-circle', 'person-circle-outline') }} />
+      <Tabs.Screen
+        name="Profile"
+        component={ProfileScreen}
+        options={{ tabBarIcon: tabIcon('person-circle', 'person-circle-outline') }}
+      />
     </Tabs.Navigator>
   );
 }
@@ -85,7 +98,12 @@ export function RootNavigator() {
         name="SeriesDetails"
         component={SeriesDetailsScreen}
         // headerStyle must be overridden too, or the stack-wide background makes the bar opaque.
-        options={{ title: '', headerTransparent: true, headerStyle: { backgroundColor: 'transparent' }, headerTintColor: '#fff' }}
+        options={{
+          title: '',
+          headerTransparent: true,
+          headerStyle: { backgroundColor: 'transparent' },
+          headerTintColor: '#fff',
+        }}
       />
       <Stack.Screen
         name="Reader"
@@ -103,13 +121,18 @@ export function RootNavigator() {
         <Stack.Screen name="ForgotPassword" component={ForgotPasswordScreen} options={{ title: 'Reset password' }} />
       </Stack.Group>
       <Stack.Screen name="Settings" component={SettingsScreen} />
-      <Stack.Screen name="Comments" component={CommentsScreen} options={({ route }) => ({ title: 'Comments', headerBackTitle: route.params.title })} />
+      <Stack.Screen
+        name="Comments"
+        component={CommentsScreen}
+        options={({ route }) => ({ title: 'Comments', headerBackTitle: route.params.title })}
+      />
       <Stack.Screen name="Notifications" component={NotificationsScreen} />
       <Stack.Screen name="Downloads" component={DownloadsScreen} />
       <Stack.Screen name="BlockedUsers" component={BlockedUsersScreen} options={{ title: 'Blocked users' }} />
       <Stack.Screen name="Badges" component={BadgesScreen} options={{ title: 'Streak & badges' }} />
       <Stack.Screen name="Page" component={PageScreen} options={{ title: '' }} />
       <Stack.Screen name="DeleteAccount" component={DeleteAccountScreen} options={{ title: 'Delete account' }} />
+      <Stack.Screen name="DateOfBirth" component={DateOfBirthScreen} options={{ title: 'Date of birth' }} />
     </Stack.Navigator>
   );
 }

@@ -20,7 +20,7 @@
 | Backend | Node.js + Express (TypeScript) |
 | Database | MongoDB (Mongoose) |
 | Auth | JWT (access + refresh) with email/password; Google Sign-In optional later |
-| File storage | Cloudflare R2 or AWS S3 (S3-compatible API), env-configurable. Local disk storage for development |
+| File storage | Any S3-compatible store, env-configurable: **Backblaze B2** in production (no card), Cloudflare R2 or AWS S3 by changing env. Local disk or the S3 emulator for development |
 | PDF → images | `pdftoppm` (poppler-utils) + `sharp` for WebP conversion, run in a background job queue (simple in-process queue for MVP, swappable for BullMQ + Redis later) |
 | Push notifications | Firebase Cloud Messaging (FCM) |
 | Admin panel | React (Vite + TypeScript) web app |
@@ -36,6 +36,8 @@ fap/
 ├── PROJECT.md
 ├── CHANGELOG.md
 ├── docker-compose.yml
+├── render.yaml            # Render Blueprint (free hosting, see docs/DEPLOYMENT.md)
+├── docs/DEPLOYMENT.md
 ├── backend/
 │   ├── src/
 │   │   ├── config/          # env, db, storage, fcm
@@ -150,12 +152,14 @@ Requirements:
 User {
   _id, name, email (unique), passwordHash, avatarUrl,
   role: 'user' | 'admin', isBanned: boolean,
+  dateOfBirth?: Date,                    // age gate: asked at signup (13+); set once, only an admin changes it
   fcmTokens: string[] (hidden),
   streak: { current, longest, lastReadDate },   // Phase 4: days by the phone's local date
   badges: [{ key, earnedAt }],                   // Phase 4: computed on the server, kept once earned
   settings: { theme, readingMode, readingDirection,
               notifications: { newEpisodes, newSeries },   // Phase 3
-              autoplayNext, dataSaver },   // readingMode/Direction null = follow the series
+              autoplayNext, dataSaver,
+              showMature },                // age gate: default false; only adults (18+) can turn it on
   blockedUserIds: ObjectId[],            // Phase 3: their comments are hidden from this user
   notificationsReadAt?, lastActiveAt?,   // Phase 3: inbox read mark, active-reader stats
   refreshTokens: [{ jti, expiresAt }],   // for refresh-token rotation
@@ -169,6 +173,7 @@ Series {
   readingMode: 'vertical' | 'horizontal',   // default reader mode for this series
   readingDirection: 'ltr' | 'rtl',          // default direction for this series
   isFeatured: boolean, isPublished: boolean,
+  isMature: boolean,                        // age gate: 18+, default false
   episodeCount, totalReads, ratingAvg, ratingCount,
   hasComics, hasVideos, storageBytes,       // addendum: maintained automatically
   announcedAt?,                             // Phase 3: "new series" notification sent once
@@ -236,20 +241,21 @@ StaticPage {                                    // Phase 4: missing = built-in d
 ## 7. API Design (REST, prefix `/api`)
 
 ### Auth
-- `POST /auth/register` `{name,email,password}` → `{user, accessToken, refreshToken}`; `POST /auth/login`, `POST /auth/refresh`, `POST /auth/logout`
+- `POST /auth/register` `{name,email,password,dateOfBirth: 'YYYY-MM-DD'}` → `{user, accessToken, refreshToken}` (under 13 → 400); `POST /auth/login`, `POST /auth/refresh`, `POST /auth/logout`
 - `POST /auth/forgot-password` `{email}` → always the same reply; emails a 6-digit code (15 min, 5 tries, 1 per minute)
 - `POST /auth/reset-password` `{email, code, password}` → signs out every device and returns a new session
-- `GET /me`, `PATCH /me` `{name?, settings?: {theme, readingMode, readingDirection, autoplayNext, dataSaver}}`
+- `GET /me`, `PATCH /me` `{name?, dateOfBirth?, settings?: {theme, readingMode, readingDirection, autoplayNext, dataSaver, showMature}}`. The user object includes `dateOfBirth` (or null), `isAdult`, `canSeeMature`. `dateOfBirth` can only be set while empty (a different value → 409). `showMature: true` needs a date of birth (else 400) and age 18+ (else 403); admins are exempt.
 - `DELETE /me` `{password}` (Phase 4) → deletes the account and everything linked to it right away (likes, ratings, comments, reports, progress, favorites, blocks; counters fixed). Top-level comments that others replied to become "Comment deleted" placeholders. Wrong password → 403; admins can't delete themselves here.
 - `GET /me/badges?localDate=YYYY-MM-DD` (Phase 4) → `{streak, stats, badges: [{key, title, description, target, current, earned, earnedAt}]}`
 - `POST /me/fcm-token` `{token}`, `DELETE /me/fcm-token` `{token}` (Phase 3: register/unregister this device for push)
 - `GET /me/blocked`, `POST /users/:id/block`, `DELETE /users/:id/block` (Phase 3)
 
 ### Public / user
+- **Age gate:** series with `isMature` (and their episodes) are only visible to signed-in readers aged 18+ with `settings.showMature` on, and to admins / the ingest key. For everyone else they are left out of `/home`, `/series` (search), `/genres`, recommendations, favorites, continue/history and the inbox; `GET /series/:id`, `/episodes/:id`, comments, likes and ratings on them return 403 with `details.code: 'MATURE_CONTENT'`. Push about mature series goes only to readers who may see them. Share pages show "Mature content (18+)" without title or cover. Series, home cards, progress items and inbox items carry `isMature`/`seriesIsMature` so the app can blur covers.
 - `GET /config` (app name, reader screenshot-block flag, monetization flag)
 - `GET /home` (featured, new episodes, popular, genre rows)
 - `GET /series?search=&genre=&status=&type=comic|video&ids=a,b&sort=latest|popular|az&page=&limit=`
-- `GET /genres` → `[{genre, count}]` (published series only)
+- `GET /genres` → `[{genre, count}]` (published series the caller may see)
 - `GET /series/:id` (details + `isFavorite` for the signed-in reader)
 - `GET /series/:id/episodes?order=asc|desc`
 - `GET /episodes/:id` (returns pages with signed URLs; check access/publish status; also `prevEpisodeId`/`nextEpisodeId`, and `progress` — the signed-in reader's saved position, else null)
@@ -285,12 +291,13 @@ StaticPage {                                    // Phase 4: missing = built-in d
 
 ### Admin (role = admin)
 - `GET /admin/stats?days=7..365` (default 30) → totals, daily series, top series, top-rated and most-read episodes, open reports
-- CRUD `/admin/series`, `POST /admin/series/:id/cover`, `POST /admin/series/:id/banner` (multipart `image`)
+- CRUD `/admin/series` (`isMature` in create/patch), `POST /admin/series/:id/cover`, `POST /admin/series/:id/banner` (multipart `image`)
 - CRUD `/admin/episodes` (`GET /admin/episodes?seriesId=`), `POST /admin/episodes/:id/thumbnail` (multipart `image`)
 - `POST /admin/episodes/:id/pdf` (multipart `pdf`), `POST /admin/episodes/:id/reprocess`
 - `PATCH /admin/episodes/:id/pages` (reorder / delete / replace)
 - `POST /admin/episodes/:id/publish`, `POST /admin/episodes/:id/unpublish`; schedule with `PATCH /admin/episodes/:id` `{publishAt}` (future date → `scheduled`, `null` cancels). An in-process timer (every minute) plus `/internal/cron` publish due episodes and notify.
 - `GET /admin/users?search=&banned=`, `PATCH /admin/users/:id/ban` `{banned}` (a ban also signs the user out and drops their push tokens), `DELETE /admin/users/:id` (Phase 4: deletes a reader account and all its data, same as `DELETE /me`; refused for admins and for the ingest key)
+- `PATCH /admin/users/:id/date-of-birth` `{dateOfBirth: 'YYYY-MM-DD' | null}` (age gate: correct or clear a reader's date of birth; `GET /admin/users` adds `dateOfBirth`, `age`, `showMature`)
 - `GET /admin/reports?status=open|resolved|dismissed` (grouped per comment), `POST /admin/reports/:commentId/resolve` `{action: dismiss|hide|delete, banAuthor?}`
 - `GET /admin/comments?search=&hidden=&episodeId=&userId=`, `PATCH /admin/comments/:id` `{isHidden}`, `DELETE /admin/comments/:id`
 - `GET /admin/notifications` (sent history), `POST /admin/notifications` `{title, body?, seriesId?, episodeId?}` (broadcast), `GET /admin/notifications/status` (is push configured)
@@ -343,6 +350,7 @@ Design guidelines:
 - Signed URLs / CDN hotlink protection for page images
 - Android `FLAG_SECURE` screenshot blocking inside Reader (setting flag in backend config, default off)
 - **Play Store requirements** for user comments: report + block features, Terms, Privacy Policy, account deletion option (`DELETE /me`)
+- Age gate: date of birth at signup (13+); mature (18+) series are filtered on the server, off by default, and blurred in the app until tapped
 - Never commit secrets; use `.env`
 
 ## 10. Environment Variables (`backend/.env.example`)
@@ -357,11 +365,13 @@ ACCESS_TOKEN_TTL=15m
 REFRESH_TOKEN_TTL=30d
 
 STORAGE_DRIVER=local            # local | s3
-S3_ENDPOINT=
-S3_REGION=
+S3_ENDPOINT=                    # B2: https://s3.<region>.backblazeb2.com  R2: https://<account>.r2.cloudflarestorage.com
+S3_REGION=                      # B2: <region> (e.g. us-west-004)  R2: auto
 S3_BUCKET=
-S3_ACCESS_KEY=
-S3_SECRET_KEY=
+S3_ACCESS_KEY=                  # B2: application keyID
+S3_SECRET_KEY=                  # B2: applicationKey
+S3_FORCE_PATH_STYLE=true
+STORAGE_BUDGET_GB=9             # 10 GB free on B2 and R2
 CDN_BASE_URL=
 SIGNED_URL_TTL_SECONDS=3600
 
@@ -430,6 +440,8 @@ Mobile (`mobile/.env`): `EXPO_PUBLIC_API_URL`, and `EXPO_PUBLIC_SENTRY_DSN` (Pha
 - [x] Onboarding, static pages, account deletion
 - [x] Performance pass (image caching, list virtualization), crash reporting (Sentry; on when DSNs are added)
 - [x] Release build setup (EAS) and Play Store assets checklist (the first real build waits for hosting and the owner's Expo/Play accounts)
+- [x] Age gate for mature (18+) series
+- [x] Deployment guide for free hosting (`docs/DEPLOYMENT.md`, `render.yaml`)
 - [ ] (Optional) monetization behind a feature flag
 
 ## 13. Working Rules for Claude Code
@@ -444,8 +456,8 @@ Mobile (`mobile/.env`): `EXPO_PUBLIC_API_URL`, and `EXPO_PUBLIC_SENTRY_DSN` (Pha
 ## 14. Open Questions (answer before or during Phase 1)
 
 - Comic style: manga, webtoon, or western? → **Mixed.** Each series stores its own default `readingMode` and `readingDirection`; app fallback is vertical / LTR.
-- Will the app have any 18+ content? (affects age rating, Play Store policy and the app name choice) → **Possibly** (owner, 2026-12-05): plan for a mature content rating and an age gate in the app. The age-gate design is still _open_.
-- Hosting preference: free tier (Render + Cloudflare R2 + MongoDB Atlas) or own VPS? → _open_
+- Will the app have any 18+ content? (affects age rating, Play Store policy and the app name choice) → **Possibly** (owner, 2026-12-05): plan for a mature content rating and an age gate in the app. **Age gate** (owner, 2026-12-06): date of birth at signup, **13+ to sign up**; `isMature` flag on Series; enforced on the server (mature series and episodes hidden from guests and under-18s everywhere); a "Show mature content" setting, **off by default**; mature covers blurred until the reader taps and confirms, **remembered per series** on the phone. Accounts without a date of birth are **asked once** when they turn the setting on; readers can't change it afterwards, an admin can.
+- Hosting preference: free tier (Render + Cloudflare R2 + MongoDB Atlas) or own VPS? → **Free tier** (owner, 2026-12-06): Render (API as a Docker web service, admin as a static site), MongoDB Atlas M0, cron-job.org as the wake-up pinger. **Storage → Backblaze B2** (owner, 2026-12-13: Cloudflare R2 needs a card): comic pages and covers in a private B2 bucket through its S3-compatible API; **videos on YouTube (Unlisted)** by default, because B2's free downloads are only 3× what you store per month. R2 still works by changing env. No domain yet: links use `fap://` and the `onrender.com` share pages. The APK can be shared directly as an alternative to the Play Store. Guide: `docs/DEPLOYMENT.md`.
 - Do I want login mandatory or guest reading allowed? → default: guest allowed
 - Password reset → **6-digit code by email over any free SMTP** (Brevo or a Gmail app password). Without SMTP in development, the email is printed to the backend log.
 - Local dev infra → **native MongoDB + Poppler via winget, in-process queue** (no Docker/Redis needed for dev).

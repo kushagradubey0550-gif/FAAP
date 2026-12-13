@@ -1,6 +1,6 @@
 # fap-ingest: local ingest CLI
 
-Runs on **your PC**. It converts comics (PDF → WebP pages) and compresses videos (ffmpeg), then uploads the results **straight to storage** (R2, or the local S3 emulator) using presigned URLs. The API only records metadata; it never receives large files and never runs pdftoppm or ffmpeg.
+Runs on **your PC**. It converts comics (PDF → WebP pages) and compresses videos (ffmpeg), then uploads the results **straight to storage** (Backblaze B2 in production, Cloudflare R2, or the local S3 emulator) using presigned URLs. The API only records metadata; it never receives large files and never runs pdftoppm or ffmpeg.
 
 ## Setup (Windows)
 
@@ -24,9 +24,9 @@ The API must have direct uploads enabled (`STORAGE_DRIVER=s3`, plus `npm run dev
 
 ```bash
 fap-ingest comic  --series <slug> --episode <n> --title "..." --file ep.pdf
-fap-ingest video  --series <slug> --episode <n> --title "..." --file ep.mp4 [--source r2|youtube] [--youtube-id <id|url>] [--target-mb <n>]
+fap-ingest video  --series <slug> --episode <n> --title "..." --file ep.mp4 [--source storage|youtube] [--youtube-id <id|url>] [--target-mb <n>]
 fap-ingest folder --dir ./content [--series <slug>] [--only comics|videos] [--target-mb <n>]
-fap-ingest usage                     # storage used vs R2_BUDGET_GB (warns at 80% / 95%)
+fap-ingest usage                     # storage used vs the budget (warns at 80% / 95%), B2 download allowance
 fap-ingest verify --series <slug>    # every file the DB references exists in storage
 ```
 
@@ -40,18 +40,19 @@ The process exits non-zero if any episode failed. A summary table is printed at 
 content/
 └── <series-slug>/                 # folder name = series slug (lowercase, digits, dashes)
     ├── series.json                # { "title", "description", "genres": [], "status", "cover": "cover.jpg",
-    │                              #   "readingMode": "vertical|horizontal", "readingDirection": "ltr|rtl", "published": false }
+    │                              #   "readingMode": "vertical|horizontal", "readingDirection": "ltr|rtl", "published": false,
+    │                              #   "mature": false }   (true = 18+, see below)
     ├── cover.jpg
     ├── comics/
     │   ├── ep-001.pdf
     │   └── ep-001.json            # optional: { "title", "publishAt" }
     └── videos/
         ├── ep-001.mp4
-        ├── ep-001.json            # optional: { "title", "publishAt", "youtubeId" }
+        ├── ep-001.json            # optional: { "title", "publishAt", "youtubeId", "source": "storage"|"youtube" }
         └── ep-002.json            # youtubeId and no media file = YouTube-only episode
 ```
 
-The series is created if it doesn't exist yet. The cover is re-uploaded when the file changes. `publishAt` (ISO date) marks the episode as scheduled; automatic publishing arrives with the Phase 3 scheduler.
+The series is created if it doesn't exist yet. The cover is re-uploaded when the file changes. `"mature": true` marks an 18+ series (only adults who turned on *Show mature content* see it); unlike the other fields, this one is also applied to an existing series when it changes, and leaving it out keeps whatever the admin panel set. `publishAt` (ISO date) marks the episode as scheduled; automatic publishing arrives with the Phase 3 scheduler.
 
 Try it with generated sample content (2 PDFs + 2 videos):
 
@@ -60,6 +61,34 @@ npm run make-sample                               # → ./sample-content
 npm run ingest -- --dry-run folder --dir sample-content
 npm run ingest -- --publish folder --dir sample-content
 ```
+
+## Production (`--env production`)
+
+```bash
+cp .env.production.example .env.production      # git-ignored; set INGEST_API_KEY (Render → fap-api → Environment)
+npx tsx src/index.ts --env production --dry-run folder --dir ../../content
+npx tsx src/index.ts --env production --publish folder --dir ../../content
+npx tsx src/index.ts --env production usage
+```
+
+`--env <name>` reads `.env.<name>` instead of `.env`, and every run starts with `→ API <url>  (<file>)` so you always see which server you're writing to. `.env.production` has its own resume-state file and `DEFAULT_VIDEO_SOURCE=youtube`.
+
+**Where videos go:** a video with a `youtubeId` in its `ep-NNN.json` is always a YouTube episode. Otherwise its `"source"` (`"storage"` or `"youtube"`) decides, else `--source`, else `DEFAULT_VIDEO_SOURCE` (`storage` in `.env`, `youtube` in `.env.production`). A YouTube episode without an id stops with the steps below; nothing is uploaded. `storage` means the S3 bucket (`r2` is accepted as the old name).
+
+## Videos on YouTube
+
+1. https://studio.youtube.com → **Create → Upload videos** → pick `videos/ep-001.mp4`.
+2. Details: title as you like; audience "not made for kids" unless it is. Under **Show more**, keep **Allow embedding** on (the app uses YouTube's embedded player).
+3. **Visibility → Unlisted → Save** (Private videos don't play in the app; Unlisted ones don't show in YouTube search).
+4. Copy the link, e.g. `https://youtu.be/AbCdEfGhIjK`. The id is the 11 characters after `youtu.be/` (or after `watch?v=`).
+5. `videos/ep-001.json`:
+   ```json
+   { "title": "The first episode", "youtubeId": "AbCdEfGhIjK" }
+   ```
+   The whole link is accepted too. Keep `ep-001.mp4` next to it if you want the CLI to make the episode thumbnail from it (nothing else is uploaded); without it the app uses YouTube's thumbnail.
+6. Run the folder command again. The episode is recorded as a YouTube episode and uses 0 B of storage.
+
+YouTube's rules apply: sexually explicit content isn't allowed there, and **age-restricted** videos can't be played in embedded players, so they won't play in the app.
 
 ## What happens
 
@@ -84,9 +113,9 @@ YouTube episodes skip compression and upload: only the id is stored, plus a thum
 
 ## Storage budget
 
-R2's free tier is 10 GB; the API budget is `R2_BUDGET_GB` (default 9).
+B2's and R2's free tiers are 10 GB; the API budget is `STORAGE_BUDGET_GB` (default 9). On Backblaze B2, `usage` also shows the free download allowance (3× what you store, per month) and how many comic reads and video views fit in it.
 
-- **Folder mode:** before each R2 video it prints the projected total for the remaining episodes, using the compression ratio measured so far. If that won't fit, it **recommends** which episodes to host on YouTube (add `youtubeId` to their `ep-NNN.json`). It never switches them by itself.
+- **Folder mode:** before each video stored in the bucket it prints the projected total for the remaining episodes, using the compression ratio measured so far. If that won't fit, it **recommends** which episodes to host on YouTube (add `youtubeId` to their `ep-NNN.json`). It never switches them by itself.
 - **Hard limit:** an upload that would push storage over the budget is refused with that advice, unless you pass `--allow-over-budget`.
 - `fap-ingest usage` and the admin dashboard read the same server number.
 

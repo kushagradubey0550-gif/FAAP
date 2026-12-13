@@ -68,12 +68,13 @@ Your reading progress, favorites, settings and downloads stay on your device. Ou
 ## With an account
 When you create an account we store:
 - your name, email address and password (the password only in hashed form)
+- your date of birth, to check that you are old enough to use the app (13+) and to turn on mature (18+) series, and whether you turned mature content on
 - your reading and watching progress and history, favorites and settings
 - your likes, ratings, comments, the reports you send and the people you block
 - your notification preferences and, if you allow notifications, a push token for your device
 - your reading streak, badges and the last day you used the app
 
-We use this to run the features you use: syncing between devices, comments, notifications and your statistics. Your name is shown next to your comments; your email address is never shown to other readers.
+We use this to run the features you use: syncing between devices, comments, notifications and your statistics. Your name is shown next to your comments; your email address and date of birth are never shown to other readers.
 
 ## Crash reports
 If the app or our server runs into an error, a crash report may be sent to our crash-reporting provider (Sentry). It contains technical details such as the error, device model, operating system and app version. It does not include your name or email address.

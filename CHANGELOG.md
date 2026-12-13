@@ -1,5 +1,228 @@
 # Changelog
 
+## Tested against a real Backblaze B2 bucket (2026-12-14)
+
+- **Storage driver suite against the real B2 bucket:** 10/10 pass. That covers presigned GET, range requests, streamed upload, presigned PUT, multipart through presigned part URLs with abort, and `Content-MD5` deletes.
+- **Fix: presigned PUT now signs `Content-Type`.** The AWS SDK leaves it unsigned by default, so B2 (and R2) accepted an upload with a different type than requested; a leaked upload URL could store e.g. `text/html`. Clients already send the exact type, so nothing else changes. The test checks `X-Amz-SignedHeaders=content-type;host`, and on real providers that a wrong type is refused.
+- **Fix: endpoint values.**
+  - `S3_ENDPOINT` / `S3_PUBLIC_ENDPOINT` without a scheme get `https://` (B2 shows `s3.<region>.backblazeb2.com`).
+  - The API refuses to start when `S3_PUBLIC_ENDPOINT` is a localhost address while `S3_ENDPOINT` is a real bucket. Previously every signed link silently went to the local emulator.
+- Comics-only sample series (`b2-demo`, 2 episodes) ingested into B2 through the local API, then:
+  - `verify`: all files present.
+  - Every page served by B2 is `200 image/webp`, decodes, and matches the PDF page with the same number (3/3, 4/4).
+- `fap-ingest usage` shows the B2 allowance; it is computed from the local database's totals.
+- Secrets scan: no `.env` or key files tracked or untracked-but-not-ignored, and no key patterns in committable files or in git history.
+
+### How to test
+```bash
+cd backend && npx jest tests/s3Driver.test.ts            # emulator (S3_TEST_* unset)
+# real bucket: export S3_TEST_ENDPOINT/S3_TEST_REGION/S3_TEST_BUCKET/S3_TEST_ACCESS_KEY/S3_TEST_SECRET_KEY first
+cd tools/ingest && npx tsx src/index.ts usage
+```
+
+## Production storage: Backblaze B2, videos on YouTube (2026-12-13)
+
+### Decision (owner, 2026-12-13)
+- Cloudflare R2 needs a card, so production storage is **Backblaze B2** (10 GB free, no card) through its S3-compatible API.
+- **Videos go to YouTube (Unlisted)** by default; comic pages and covers go to B2.
+- R2 keeps working by changing env only.
+
+### Backend
+- **The storage driver is provider-neutral.** Everything comes from env:
+  - `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY` (B2 keyID), `S3_SECRET_KEY` (B2 applicationKey), and `S3_FORCE_PATH_STYLE` (B2 accepts path-style and virtual-hosted).
+  - Clients only get presigned GET, PUT and UploadPart URLs (never POST), with no checksum parameters.
+- **B2 compatibility:**
+  - The SDK's default CRC32 checksums were already off.
+  - Calls that must carry a checksum (`DeleteObjects`, `PutBucketCors`) now send `Content-MD5` instead of `x-amz-checksum-crc32`, which B2 has rejected with "Unsupported header" (`src/services/storage/contentMd5.ts`).
+- **`STORAGE_BUDGET_GB`** replaces `R2_BUDGET_GB`; the old name still works.
+- **`STORAGE_PROVIDER`** (b2, r2 or s3) is detected from `S3_ENDPOINT`.
+- `GET /admin/storage/usage` adds `provider` and, for B2, `freeEgressBytesPerMonth` (downloads are free up to 3× what you store per month). `GET /admin/config` adds `storageProvider`.
+- `npm run storage:cors` works with B2 (S3 `PutBucketCors`). For this one command it can use a temporary admin key: `STORAGE_ADMIN_KEY_ID` / `STORAGE_ADMIN_SECRET`.
+- **Storage driver tests** (10, up from 6):
+  - Presigned PUT. Against a real provider it also checks that a wrong Content-Type is refused.
+  - Multipart upload through presigned part URLs, with a range read across parts, and an abort (real providers only; the emulator has no abort).
+  - The Content-MD5 swap.
+  - Provider detection.
+  - The whole suite runs against a real B2 bucket with `S3_TEST_*` and `S3_TEST_REGION`.
+
+### Ingest CLI
+- **`--env production`** reads `.env.production` (git-ignored) instead of `.env`. Every run prints `→ API <url> (<file>)` first.
+- **`.env.production.example`** (new): production API URL, `DEFAULT_VIDEO_SOURCE=youtube`, and a separate resume-state file.
+- **Where a video goes:** a `youtubeId` wins. Otherwise the episode's `"source"` in `ep-NNN.json` (`storage` or `youtube`), then `--source` for the run (`folder` and `video`), then `DEFAULT_VIDEO_SOURCE` (`storage` in `.env`, `youtube` in production).
+- A YouTube episode without an id stops with the upload steps. Nothing is uploaded and the exit code is non-zero.
+- **`usage`** labels videos as "storage" and, on B2, prints the free monthly download allowance with the comic reads and video views that fit. Folder mode warns before storing a video in B2.
+- `.gitignore`: `.env.*` except `*.example`, and `.ingest-state*.json`.
+- 6 new tests; 15 ingest tests in total.
+
+### Docs
+- `docs/DEPLOYMENT.md`:
+  - **B2 setup:** account and region, private bucket, bucket-scoped application key, endpoint and region values, CORS through the S3 API with a temporary key.
+  - The free-tier rules and what they mean for comics vs video.
+  - A test command against the real bucket, and R2 as an alternative.
+  - The ingest CLI with `--env production`.
+  - A new **"Videos on YouTube"** section: Unlisted, allow embedding, copy the id, `ep-001.json`. YouTube doesn't allow sexually explicit content, and age-restricted videos don't play in embedded players.
+  - New troubleshooting rows for B2 and YouTube.
+- `render.yaml`: `S3_REGION` is now asked for (B2 region), `STORAGE_BUDGET_GB`, B2 hints.
+- Backend README storage section (B2/R2 table), `backend/.env.example`, ingest README (production, YouTube steps), PROJECT.md §2, §10 and §14.
+
+### Verified
+- Backend: `tsc`, lint and all tests. Ingest: `tsc`, lint, 15 tests. Locally against the emulator:
+  - `--env production` without the file prints a clear message.
+  - `usage` shows "videos (storage)".
+  - `folder --source youtube` on a video without an id stops with the instructions.
+- **Not verified against a real B2 bucket** (no account yet). Run the S3 test suite against it once the bucket exists (command in `docs/DEPLOYMENT.md`, step 3).
+
+### How to test
+```bash
+cd backend && npx jest tests/s3Driver.test.ts                       # 10 storage tests on the emulator
+cd tools/ingest && npx jest                                         # 15 tests
+cd tools/ingest && npx tsx src/index.ts --env production usage      # "copy .env.production.example …" until you create it
+cd tools/ingest && npx tsx src/index.ts --dry-run --force folder --dir ../../content --only videos --source youtube   # asks for a youtubeId
+# with a real bucket:
+cd backend && S3_TEST_ENDPOINT=https://s3.<region>.backblazeb2.com S3_TEST_REGION=<region> S3_TEST_BUCKET=<bucket> \
+  S3_TEST_ACCESS_KEY=<keyID> S3_TEST_SECRET_KEY=<applicationKey> npx jest tests/s3Driver.test.ts
+```
+
+## Running on a physical phone over USB (2026-12-08)
+
+- **`npm run phone`** (in `mobile/`): finds adb and checks the phone shows as `device` (clear messages for unauthorized, missing or several devices). It runs `adb reverse` for every port the phone needs, starts Metro on `localhost` and opens the app in Expo Go. `npm run phone:reverse` only redoes the reverses, for after re-plugging the cable.
+- The ports come from the config files, nothing is hard-coded:
+  - Metro: `METRO_PORT` in `mobile/.env`.
+  - API: `EXPO_PUBLIC_API_URL` in `mobile/.env`.
+  - Storage emulator in signed media URLs: `S3_PUBLIC_ENDPOINT` in `backend/.env`.
+  - `PUBLIC_BASE_URL`, if it's set to a localhost address.
+- `mobile/.env.example` documents the USB, Wi-Fi and release values.
+- **`RUN_ON_PHONE.md`** (new): the daily start commands, health checks, adding content, common errors and fixes, and the Wi-Fi alternative.
+
+### Verified on a Realme RMX3940 (Android 16, Expo Go 58) over USB
+- The app bundles over USB, and home covers and thumbnails load from the storage emulator.
+- An adult test account with Show mature content on sees "My First Series" in Library (3 episodes, blurred 18+ cover).
+- Comic episode 1 opened by deep link: the storage log shows all 31 page files served to the phone with status 200, requested in sequence while scrolling. The reader resumed at the saved page 17, and progress saves reached the API.
+- Video episode 1: the player resumed at the saved 5:01 with a **206 range request** into the middle of the file, played on, and saved 5:22 back to the API.
+- `--dry-run` after ingesting skips all 3 episodes as already ready.
+- Mobile `tsc` and `expo lint` pass.
+
+### How to test
+```bash
+cd mobile && npm run phone:reverse     # prints the 3 reverses, or a clear error if the phone isn't ready
+cd mobile && npm run phone             # opens the app on the phone
+adb reverse --list
+```
+
+## Ingest CLI: warn about misnamed files; content/ git-ignored (2026-12-08)
+
+- **Ingest CLI:** PDFs and videos in `comics/` or `videos/` that aren't named `ep-<number>.<ext>` used to be skipped without a word, so a folder could scan as "0 comic(s), 0 video(s)". Each one is now listed with a warning (`⚠ skipped …: rename it to ep-<number>.pdf`). New test; 9 ingest tests in total.
+- **`.gitignore`:** `/content/`, `tools/ingest/sample-content/` and `.ingest-state.json`, so ingested media and resume state are never committed.
+
+### How to test
+```bash
+cd tools/ingest && npx jest                                        # 9 tests
+cd tools/ingest && npm run ingest -- --dry-run folder --dir ../../content
+```
+
+## Age gate for mature series, and the free-hosting deployment guide (2026-12-06)
+
+### Decisions (owner, 2026-12-06)
+- **Hosting:** free tier: Render (API and admin), MongoDB Atlas M0, Cloudflare R2. No domain yet, so links use `fap://` deep links and the `onrender.com` share pages. The APK can be shared directly as an alternative to the Play Store.
+- **Age gate:**
+  - Date of birth is collected at signup; you must be **13+** to sign up.
+  - Series get an `isMature` flag, enforced on the server.
+  - Mature covers stay blurred until the reader taps them. The choice is **remembered per series** on the phone.
+  - A "Show mature content" setting, **off by default**.
+  - Accounts made before the age gate are **asked once** for their date of birth when they turn the setting on. Readers can't change it afterwards; an admin can.
+
+### Backend
+- `User.dateOfBirth` and `settings.showMature`; `Series.isMature`. `src/utils/age.ts` holds the age helpers (UTC), and `src/services/matureContent.ts` holds the gate, checked once per request.
+- `POST /auth/register` requires `dateOfBirth` (under 13 → 400).
+- `PATCH /me`:
+  - `dateOfBirth` can only be set once (a different value later → 409).
+  - `settings.showMature` needs a date of birth (400) and age 18+ (403).
+  - The user object adds `dateOfBirth`, `isAdult` and `canSeeMature`.
+- Mature series and their episodes are left out for guests, under-18s and adults with the setting off:
+  - home, search, genres (now `optionalAuth`), recommendations, favorites, continue and history, and the inbox.
+  - The series, episode, comment, like and rating endpoints return **403 `MATURE_CONTENT`**.
+  - Push about a mature series only goes to readers who may see it.
+  - Share pages show "Mature content (18+)" with no title or cover.
+- Admin:
+  - `isMature` on series create and update.
+  - `PATCH /admin/users/:id/date-of-birth`.
+  - The users list adds `dateOfBirth`, `age` and `showMature`.
+- `npm run seed -- --admin-only` creates only the admin, for the production database, and refuses the default or a short password.
+- The default Privacy Policy mentions the date of birth.
+- `tests/matureContent.test.ts`: 11 new tests. 111 tests in total.
+
+### Mobile
+- **Sign up** has a date-of-birth field (DD / MM / YYYY) and is checked for 13+ before sending.
+- **Settings → Content → Show mature content (18+)**:
+  - Guests get a sign-in prompt.
+  - Accounts without a date of birth go to a new one-time **Date of birth** screen.
+  - Under-18s see the switch disabled.
+- **Mature covers** are blurred with an "18+ · Tap to show" veil on home (featured, continue, latest), the library, series pages, episode rows, history, the inbox, downloads and up next. Tapping asks once per series and opens it. Reveals are cleared on sign-out and when the setting is turned off.
+- Continue, history and downloads hide mature items when the setting is off.
+- `app.config.ts` also reads `GOOGLE_SERVICES_JSON` (an EAS file variable), so push works in cloud builds even though `google-services.json` is git-ignored.
+- `eas.json`: preview APKs now get a new version code on every build, so they update over the previous one.
+
+### Admin panel
+- Series form: a **Mature (18+)** checkbox. The series list shows an 18+ badge.
+- Users: an **Age** column. Click it to correct or clear a date of birth. An 18+ badge marks readers who turned mature content on.
+
+### Ingest CLI
+- `series.json` accepts `"mature": true`. It is applied when the series is created, and updated on an existing series if it differs.
+
+### Deployment
+- **`docs/DEPLOYMENT.md`** (new) covers:
+  - Atlas M0, R2 (bucket, token, CORS) and Render through the Blueprint.
+  - Creating the production admin.
+  - cron-job.org as the scheduler and wake-up pinger.
+  - The ingest CLI against production.
+  - Optional push, email and Sentry.
+  - EAS builds against the deployed API.
+  - **APK distribution:** hosting it (EAS link, or GitHub Releases on a separate public repo, since the code repo is private), installing, updates and signing, moving to Play later, and Android developer verification.
+  - **Custom-scheme deep links** without a domain.
+  - A smoke test and troubleshooting.
+- **`render.yaml`** (new): the Blueprint for `fap-api` (Docker, free, `/health` check, R2 storage, server PDF processing off, secrets generated by Render) and `fap-admin` (static site, SPA rewrite).
+- `PLAY_STORE_CHECKLIST.md`: the age gate is built, a Data safety row for date of birth, and the EAS file-variable commands for Firebase.
+- PROJECT.md §3, §6, §7, §9, §12 and §14 are updated, plus the root, backend, admin and mobile READMEs.
+
+### Verified
+- **Backend:** `tsc`, lint, **111/111 tests**. **Admin:** `tsc`, lint, build. **Mobile:** `tsc`, `expo lint`. **Ingest:** `tsc`.
+- **Local API:** a guest's `/api/series` leaves out the mature series, and `GET /api/series/<mature id>` as a guest returns 403.
+- **Emulator (Expo Go):**
+  - Signup shows the date-of-birth field and rejects under-13s.
+  - New adult account: the mature series is hidden. After Settings → Show mature content, it appears blurred with "18+ · Tap to show". Tapping → "Show" opens it, and the cover stays revealed.
+  - Turning the setting off hides it again, including from Continue.
+- `seed --admin-only` refuses the default password, and with a strong one creates 1 user and 0 series (throwaway database).
+- With `GOOGLE_SERVICES_JSON` set, `expo config` resolves `googleServicesFile` to it.
+- `render.yaml` parses (2 services).
+- Prettier on all new and changed source files (line endings kept).
+
+### Not done yet (needs you)
+- Creating the Atlas, Cloudflare, Render, cron-job.org and Expo accounts, and the first deploy and build. Follow `docs/DEPLOYMENT.md`.
+- Flag mature series in admin before release.
+- Not tested on the emulator: the one-time date-of-birth screen (needs an account without a date of birth, e.g. one made before today) and the guest prompt on the setting. Both are short; see "How to test".
+
+### How to test
+```bash
+cd backend && npx jest tests/matureContent.test.ts          # age gate: 11 tests
+cd backend && npm test                                       # all 111
+# server gate by hand (API running, a series flagged Mature in admin):
+curl -s "localhost:5000/api/series?limit=50" | grep -o '"title":"[^"]*"'      # mature series not listed for guests
+curl -s -o /dev/null -w "%{http_code}\n" localhost:5000/api/series/<matureSeriesId>   # 403
+curl -s localhost:5000/s/series/<matureSeriesId> | grep -o "<title>[^<]*"            # Mature content (18+)
+# production admin creation (refuses the default password):
+cd backend && MONGO_URI=mongodb://127.0.0.1:27017/fap_try npm run seed -- --admin-only
+```
+Admin panel: Series → edit → tick **Mature (18+)** → Save (an 18+ badge appears in the list). Users → click an age → enter a date or leave it empty to clear it.
+
+In the app (Expo Go):
+1. Sign up with a date of birth under 13 (refused). Then sign up as an adult; the mature series is not shown.
+2. Profile → Settings → Show mature content → on → Home: the series is blurred → tap → **Show** → it opens, and the cover stays visible.
+3. Turn the setting off: the series disappears again.
+4. Sign out, then tap the setting as a guest: a sign-in prompt.
+5. Sign in as an account without a date of birth (`asha@example.com` locally) → turn the setting on → the Date of birth screen.
+
+Deploying: `docs/DEPLOYMENT.md` from step 1.
+
 ## Phase 4 (part 2): release build setup, app icon, Play Store checklist (2026-12-05)
 
 Sets up the Android release build and everything the Play Store listing needs from the repo. Building and publishing need your Expo and Play accounts and a deployed API, so those steps are in the checklist, not done here.

@@ -131,6 +131,9 @@ export const usersApi = {
   setBanned: (id: string, banned: boolean) => http.patch(`/admin/users/${id}/ban`, { banned }),
   /** Deletes the account and all its data (same as "Delete account" in the app). */
   remove: (id: string) => http.delete(`/admin/users/${id}`),
+  /** Corrects a reader's date of birth (they can only add it once themselves); null clears it. */
+  setDateOfBirth: (id: string, dateOfBirth: string | null) =>
+    http.patch(`/admin/users/${id}/date-of-birth`, { dateOfBirth }),
 };
 
 export const notificationsApi = {

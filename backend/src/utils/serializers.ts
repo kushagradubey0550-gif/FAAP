@@ -31,6 +31,7 @@ export async function serializeSeries(s: WithId<ISeries>, base: string) {
     readingDirection: s.readingDirection,
     isFeatured: s.isFeatured,
     isPublished: s.isPublished,
+    isMature: s.isMature ?? false,
     episodeCount: s.episodeCount,
     hasComics: s.hasComics ?? false,
     hasVideos: s.hasVideos ?? false,

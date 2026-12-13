@@ -1,10 +1,10 @@
 /**
  * Bulk mode: `fap-ingest folder --dir ./content`
  *
- *   content/<series-slug>/series.json   { title, description, genres[], status, cover, readingMode?, readingDirection?, published? }
+ *   content/<series-slug>/series.json   { title, description, genres[], status, cover, readingMode?, readingDirection?, published?, mature? }
  *                        /cover.jpg
  *                        /comics/ep-001.pdf  (+ optional ep-001.json { title, publishAt })
- *                        /videos/ep-001.mp4  (+ optional ep-001.json { title, publishAt, youtubeId })
+ *                        /videos/ep-001.mp4  (+ optional ep-001.json { title, publishAt, youtubeId, source })
  *
  * A videos/ep-NNN.json with a youtubeId and no media file is a YouTube-only episode.
  * Re-running is safe: finished episodes are skipped and interrupted ones resume.
@@ -13,7 +13,9 @@ import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
+import { youtubeHelp } from './advice';
 import { api, type SeriesDto } from './api';
+import { parseVideoSource, type VideoSource } from './config';
 import { ingestComic } from './comic';
 import { findEpisode, type Outcome, type RunOptions } from './episodes';
 import { StateStore, type SeriesState } from './state';
@@ -31,12 +33,16 @@ const seriesJsonSchema = z.object({
   readingMode: z.enum(['vertical', 'horizontal']).optional(),
   readingDirection: z.enum(['ltr', 'rtl']).optional(),
   published: z.boolean().default(false),
+  /** 18+ series: only adults who turned on "Show mature content" see it. */
+  mature: z.boolean().optional(),
 });
 
 const episodeJsonSchema = z.object({
   title: z.string().min(1).optional(),
   publishAt: z.string().datetime({ offset: true }).nullable().optional(),
   youtubeId: z.string().min(1).optional(),
+  /** Videos only: "storage" or "youtube", overriding DEFAULT_VIDEO_SOURCE / --source for this episode. */
+  source: z.enum(['storage', 'youtube', 'r2']).optional(),
 });
 
 export type SeriesMeta = z.infer<typeof seriesJsonSchema>;
@@ -55,6 +61,8 @@ export interface PlannedSeries {
   coverFile?: string;
   comics: PlannedEpisode[];
   videos: PlannedEpisode[];
+  /** Media files that were not picked up because their name isn't `ep-<number>.<ext>`. */
+  skipped: string[];
 }
 
 const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -73,13 +81,21 @@ async function readJson<T>(file: string, schema: z.ZodType<T>): Promise<T> {
   return parsed.data;
 }
 
-async function scanEpisodes(dir: string, isMedia: (f: string) => boolean, allowJsonOnly: boolean) {
+async function scanEpisodes(
+  dir: string,
+  isMedia: (f: string) => boolean,
+  allowJsonOnly: boolean,
+  skipped: string[],
+): Promise<PlannedEpisode[]> {
   if (!fsSync.existsSync(dir)) return [];
   const files = await fs.readdir(dir);
   const byNumber = new Map<number, PlannedEpisode>();
   for (const f of files) {
     const m = /^ep-(\d+)\.([a-z0-9]+)$/i.exec(f);
-    if (!m) continue;
+    if (!m) {
+      if (isMedia(f)) skipped.push(path.join(dir, f));
+      continue;
+    }
     const number = Number(m[1]);
     const entry = byNumber.get(number) ?? { number, meta: {} };
     if (f.toLowerCase().endsWith('.json')) entry.meta = await readJson(path.join(dir, f), episodeJsonSchema);
@@ -107,13 +123,15 @@ export async function scanContent(root: string): Promise<PlannedSeries[]> {
     const coverFile = meta.cover ? path.join(dir, meta.cover) : undefined;
     if (coverFile && !fsSync.existsSync(coverFile))
       throw new Error(`${seriesFile}: cover file "${meta.cover}" not found`);
+    const skipped: string[] = [];
     plans.push({
       slug: e.name,
       dir,
       meta,
       coverFile,
-      comics: await scanEpisodes(path.join(dir, 'comics'), (f) => f.toLowerCase().endsWith('.pdf'), false),
-      videos: await scanEpisodes(path.join(dir, 'videos'), (f) => VIDEO_EXT.test(f), true),
+      comics: await scanEpisodes(path.join(dir, 'comics'), (f) => f.toLowerCase().endsWith('.pdf'), false, skipped),
+      videos: await scanEpisodes(path.join(dir, 'videos'), (f) => VIDEO_EXT.test(f), true, skipped),
+      skipped,
     });
   }
   return plans;
@@ -145,8 +163,16 @@ const DEFAULT_RATIO = 0.35; // until the first video of this run has been measur
 export interface FolderOptions extends RunOptions {
   only?: 'comics' | 'videos';
   series?: string;
+  /** Where videos without "youtubeId"/"source" in their ep-NNN.json go (DEFAULT_VIDEO_SOURCE or --source). */
+  videoSource: VideoSource;
   targetMb?: number;
   allowOverBudget: boolean;
+}
+
+/** A video with a youtubeId always uses it; otherwise its ep-NNN.json "source", else the run's default. */
+export function videoSourceFor(ep: PlannedEpisode, fallback: VideoSource): VideoSource {
+  if (ep.meta.youtubeId) return 'youtube';
+  return ep.meta.source ? parseVideoSource(ep.meta.source) : fallback;
 }
 
 async function ensureSeries(plan: PlannedSeries, state: StateStore, opts: RunOptions): Promise<SeriesDto> {
@@ -164,10 +190,15 @@ async function ensureSeries(plan: PlannedSeries, state: StateStore, opts: RunOpt
       genres: m.genres,
       status: m.status,
       isPublished: m.published,
+      isMature: m.mature ?? false,
       ...(m.readingMode ? { readingMode: m.readingMode } : {}),
       ...(m.readingDirection ? { readingDirection: m.readingDirection } : {}),
     });
     log.ok(`created series "${series.title}"`);
+  } else if (plan.meta.mature !== undefined && plan.meta.mature !== (series.isMature ?? false) && !opts.dryRun) {
+    // The 18+ flag is the one series setting kept in sync with series.json (it decides who may see the series).
+    series = await api.updateSeries(series.id, { isMature: plan.meta.mature });
+    log.ok(`marked series "${series.title}" as ${plan.meta.mature ? 'mature (18+)' : 'not mature'}`);
   }
   if (plan.coverFile && !opts.dryRun) {
     const key = StateStore.key(plan.slug, 'series');
@@ -190,6 +221,10 @@ export async function ingestFolder(root: string, state: StateStore, opts: Folder
 
   for (const plan of plans) {
     log.info(`\n━━ ${plan.slug}: ${plan.comics.length} comic(s), ${plan.videos.length} video(s)`);
+    for (const f of plan.skipped) {
+      const ext = path.extname(f).toLowerCase();
+      log.warn(`skipped ${path.relative(path.resolve(root), f)}: rename it to ep-<number>${ext}, e.g. ep-001${ext}`);
+    }
     const series = await ensureSeries(plan, state, opts);
 
     if (opts.only !== 'videos') {
@@ -215,13 +250,17 @@ export async function ingestFolder(root: string, state: StateStore, opts: Folder
     if (opts.only !== 'comics') {
       for (let i = 0; i < plan.videos.length; i++) {
         const ep = plan.videos[i]!;
-        const source = ep.meta.youtubeId ? 'youtube' : 'r2';
+        const source = videoSourceFor(ep, opts.videoSource);
 
-        // Budget projection for the R2 videos still to go in this series.
-        if (source === 'r2' && !opts.dryRun) await projectBudget(plan, i, series, measured);
+        // Budget projection for the storage videos still to go in this series.
+        if (source === 'r2' && !opts.dryRun) await projectBudget(plan, i, series, measured, opts.videoSource);
 
-        const outcome = await guard(plan.slug, 'video', ep.number, () =>
-          ingestVideo(
+        const outcome = await guard(plan.slug, 'video', ep.number, async () => {
+          if (source === 'youtube' && !ep.meta.youtubeId) {
+            log.info(`\n▶ ${plan.slug} · video ${ep.number} · ${ep.file ? path.basename(ep.file) : ''}`);
+            throw new Error(youtubeHelp(`videos/${ep.file ? path.basename(ep.file) : `ep-${ep.number}`}`));
+          }
+          return ingestVideo(
             {
               series,
               number: ep.number,
@@ -235,8 +274,8 @@ export async function ingestFolder(root: string, state: StateStore, opts: Folder
             },
             state,
             opts,
-          ),
-        );
+          );
+        });
         if (outcome.action === 'ingested' && source === 'r2' && 'rawBytes' in outcome) {
           measured = {
             raw: measured.raw + (outcome as { rawBytes: number }).rawBytes,
@@ -255,16 +294,22 @@ async function projectBudget(
   fromIndex: number,
   series: SeriesDto,
   measured: { raw: number; compressed: number },
+  fallback: VideoSource,
 ) {
   const remaining: { label: string; rawBytes: number }[] = [];
   for (const ep of plan.videos.slice(fromIndex)) {
-    if (ep.meta.youtubeId || !ep.file) continue;
+    if (videoSourceFor(ep, fallback) !== 'r2' || !ep.file) continue;
     const existing = await findEpisode(series.id, 'video', ep.number);
     if (existing?.processingStatus === 'ready') continue;
     remaining.push({ label: `${plan.slug}/videos/${path.basename(ep.file)}`, rawBytes: (await fs.stat(ep.file)).size });
   }
   if (!remaining.length) return;
   const usage = await api.usage();
+  if (usage.provider === 'b2') {
+    log.warn(
+      'videos in Backblaze B2 use up its free downloads quickly (3× what you store, per month); YouTube is free',
+    );
+  }
   const ratio = measured.raw ? measured.compressed / measured.raw : DEFAULT_RATIO;
   const plan2 = planBudget(usage.usedBytes, usage.budgetBytes, remaining, ratio);
   log.step(

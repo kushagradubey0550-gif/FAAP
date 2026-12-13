@@ -1,4 +1,5 @@
 import { Schema, model, type HydratedDocument, type Types } from 'mongoose';
+import { isAdult, toIsoDate } from '../utils/age';
 
 export const USER_ROLES = ['user', 'admin'] as const;
 export type UserRole = (typeof USER_ROLES)[number];
@@ -15,6 +16,8 @@ export interface IUser {
   avatarUrl?: string;
   role: UserRole;
   isBanned: boolean;
+  /** Date of birth (UTC midnight). Asked at signup; older accounts add it once. Readers can't change it. */
+  dateOfBirth?: Date;
   fcmTokens: string[];
   /** Days in a row with reading; lastReadDate is the reader's local date (stored as UTC midnight). */
   streak: { current: number; longest: number; lastReadDate?: Date };
@@ -29,6 +32,8 @@ export interface IUser {
     autoplayNext: boolean;
     /** Skip prefetching the next episode. */
     dataSaver: boolean;
+    /** Show 18+ series (only takes effect for adults). */
+    showMature: boolean;
     notifications: { newEpisodes: boolean; newSeries: boolean };
   };
   /** Pending password-reset code (hashed). */
@@ -53,6 +58,7 @@ const userSchema = new Schema<IUser>(
     avatarUrl: String,
     role: { type: String, enum: USER_ROLES, default: 'user' },
     isBanned: { type: Boolean, default: false },
+    dateOfBirth: Date,
     fcmTokens: { type: [String], default: [], select: false },
     blockedUserIds: { type: [{ type: Schema.Types.ObjectId, ref: 'User' }], default: [] },
     notificationsReadAt: Date,
@@ -69,6 +75,7 @@ const userSchema = new Schema<IUser>(
       readingDirection: { type: String, enum: READING_DIRECTIONS },
       autoplayNext: { type: Boolean, default: true },
       dataSaver: { type: Boolean, default: false },
+      showMature: { type: Boolean, default: false },
       notifications: {
         newEpisodes: { type: Boolean, default: true },
         newSeries: { type: Boolean, default: true },
@@ -90,6 +97,11 @@ const userSchema = new Schema<IUser>(
 export type UserDoc = HydratedDocument<IUser>;
 export const User = model<IUser>('User', userSchema);
 
+/** Mature (18+) series are shown to admins, and to adults who turned on "Show mature content". */
+export function canSeeMatureUser(u: Pick<IUser, 'role' | 'dateOfBirth'> & { settings?: Partial<IUser['settings']> }) {
+  return u.role === 'admin' || (!!u.settings?.showMature && isAdult(u.dateOfBirth));
+}
+
 /** Shape returned by the API — never includes secrets. */
 export function toPublicUser(u: UserDoc | (IUser & { _id: Types.ObjectId })) {
   return {
@@ -99,6 +111,11 @@ export function toPublicUser(u: UserDoc | (IUser & { _id: Types.ObjectId })) {
     avatarUrl: u.avatarUrl ?? null,
     role: u.role,
     isBanned: u.isBanned,
+    /** `YYYY-MM-DD`, or null for older accounts that haven't added it yet. */
+    dateOfBirth: toIsoDate(u.dateOfBirth),
+    isAdult: isAdult(u.dateOfBirth),
+    /** What the server actually shows: admins always; readers when 18+ and showMature is on. */
+    canSeeMature: canSeeMatureUser(u),
     streak: {
       current: u.streak?.current ?? 0,
       longest: u.streak?.longest ?? 0,
@@ -110,6 +127,7 @@ export function toPublicUser(u: UserDoc | (IUser & { _id: Types.ObjectId })) {
       readingDirection: u.settings?.readingDirection ?? null,
       autoplayNext: u.settings?.autoplayNext ?? true,
       dataSaver: u.settings?.dataSaver ?? false,
+      showMature: u.settings?.showMature ?? false,
       notifications: u.settings?.notifications ?? { newEpisodes: true, newSeries: true },
     },
     createdAt: u.createdAt,

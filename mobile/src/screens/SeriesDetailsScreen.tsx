@@ -1,5 +1,4 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
-import { Image } from 'expo-image';
 import { useCallback, useLayoutEffect, useMemo, useState } from 'react';
 import { Alert, FlatList, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -7,6 +6,7 @@ import { useSeries, useSeriesEpisodes } from '../api/queries';
 import type { ContentType, EpisodeSummary } from '../api/types';
 import { BannerFade } from '../components/BannerFade';
 import { DownloadButton } from '../components/DownloadButton';
+import { confirmMature, CoverImage } from '../components/MatureCover';
 import { Skeleton } from '../components/Skeleton';
 import { MoreLikeThis } from '../components/MoreLikeThis';
 import { ErrorState } from '../components/StateViews';
@@ -62,7 +62,9 @@ export function SeriesDetailsScreen({ route, navigation }: ScreenProps<'SeriesDe
           </Pressable>
           <Pressable
             onPress={() =>
-              setFavorite(seriesId, !isFavorite).catch((err: Error) => Alert.alert("Couldn't update favorites", err.message))
+              setFavorite(seriesId, !isFavorite).catch((err: Error) =>
+                Alert.alert("Couldn't update favorites", err.message),
+              )
             }
             hitSlop={10}
             style={styles.heart}
@@ -102,11 +104,14 @@ export function SeriesDetailsScreen({ route, navigation }: ScreenProps<'SeriesDe
     <View>
       <View style={{ height: bannerHeight }}>
         {s?.bannerUrl || s?.coverUrl ? (
-          <Image
+          <CoverImage
             source={storedImage(s.bannerUrl ?? s.coverUrl)}
             style={StyleSheet.absoluteFill}
             contentFit="cover"
             blurRadius={s.bannerUrl ? 0 : 20}
+            seriesId={s.id}
+            isMature={s.isMature}
+            compact
           />
         ) : (
           <Skeleton style={[StyleSheet.absoluteFill, { borderRadius: 0 }]} />
@@ -115,18 +120,29 @@ export function SeriesDetailsScreen({ route, navigation }: ScreenProps<'SeriesDe
       </View>
 
       <View style={[styles.headRow, { marginTop: -coverWidth * 0.75 }]}>
-        <View style={[styles.cover, { width: coverWidth, height: coverWidth * 1.5 }]}>
+        <Pressable
+          onPress={() => s && confirmMature(s)}
+          disabled={!s?.isMature}
+          style={[styles.cover, { width: coverWidth, height: coverWidth * 1.5 }]}
+        >
           {s?.coverUrl ? (
-            <Image source={storedImage(s.coverUrl)} style={StyleSheet.absoluteFill} contentFit="cover" />
+            <CoverImage
+              source={storedImage(s.coverUrl)}
+              style={StyleSheet.absoluteFill}
+              contentFit="cover"
+              seriesId={s.id}
+              isMature={s.isMature}
+            />
           ) : (
             <Skeleton style={StyleSheet.absoluteFill} />
           )}
-        </View>
+        </Pressable>
         <View style={styles.headText}>
           {s ? (
             <>
               <Text style={styles.title}>{s.title}</Text>
               <Text style={styles.meta}>
+                {s.isMature ? '18+ · ' : ''}
                 {s.status[0]!.toUpperCase() + s.status.slice(1)} · {s.episodeCount} episodes
               </Text>
               <Text style={styles.meta}>
@@ -207,7 +223,12 @@ export function SeriesDetailsScreen({ route, navigation }: ScreenProps<'SeriesDe
       keyExtractor={(e) => e.id}
       ListHeaderComponent={header}
       renderItem={({ item }) => (
-        <EpisodeRow episode={item} progress={entries[item.id]} onPress={() => openEpisode(item)} />
+        <EpisodeRow
+          episode={item}
+          progress={entries[item.id]}
+          mature={s?.isMature}
+          onPress={() => confirmMature({ id: seriesId, isMature: s?.isMature }, () => openEpisode(item))}
+        />
       )}
       ItemSeparatorComponent={() => <View style={styles.separator} />}
       ListEmptyComponent={
@@ -229,7 +250,12 @@ export function SeriesDetailsScreen({ route, navigation }: ScreenProps<'SeriesDe
   );
 }
 
-function EpisodeRow(props: { episode: EpisodeSummary; progress?: ProgressEntry; onPress: () => void }) {
+function EpisodeRow(props: {
+  episode: EpisodeSummary;
+  progress?: ProgressEntry;
+  mature?: boolean;
+  onPress: () => void;
+}) {
   const styles = useStyles();
   const colors = useColors();
   const { episode, progress } = props;
@@ -242,10 +268,20 @@ function EpisodeRow(props: { episode: EpisodeSummary; progress?: ProgressEntry; 
     : `${episode.pageCount} pages`;
   const done = progress?.completed ? (isVideo ? ' · Watched' : ' · Read') : '';
   return (
-    <Pressable onPress={props.onPress} style={({ pressed }) => [styles.row, pressed && { backgroundColor: colors.surface }]}>
+    <Pressable
+      onPress={props.onPress}
+      style={({ pressed }) => [styles.row, pressed && { backgroundColor: colors.surface }]}
+    >
       <View style={styles.thumb}>
         {episode.thumbnailUrl && (
-          <Image source={storedImage(episode.thumbnailUrl)} style={StyleSheet.absoluteFill} contentFit="cover" />
+          <CoverImage
+            source={storedImage(episode.thumbnailUrl)}
+            style={StyleSheet.absoluteFill}
+            contentFit="cover"
+            seriesId={episode.seriesId}
+            isMature={props.mature}
+            compact
+          />
         )}
         {isVideo && <Text style={styles.playGlyph}>▶</Text>}
         {fraction > 0 && (
@@ -272,89 +308,96 @@ function EpisodeRow(props: { episode: EpisodeSummary; progress?: ProgressEntry; 
 
 const useStyles = makeStyles((colors) =>
   StyleSheet.create({
-  container: { flex: 1, backgroundColor: colors.bg },
-  headerButtons: { flexDirection: 'row', gap: spacing.sm },
-  heart: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: 'rgba(0, 0, 0, 0.45)',
-  },
-  headRow: { flexDirection: 'row', paddingHorizontal: spacing.lg, gap: spacing.lg, alignItems: 'flex-end' },
-  cover: {
-    borderRadius: radius.md,
-    overflow: 'hidden',
-    backgroundColor: colors.surfaceAlt,
-    borderWidth: 2,
-    borderColor: colors.bg,
-  },
-  headText: { flex: 1, gap: spacing.xs, paddingBottom: spacing.xs },
-  title: { color: colors.text, fontSize: font.xl, fontWeight: '800' },
-  meta: { color: colors.textMuted, fontSize: font.sm },
-  body: { paddingHorizontal: spacing.lg, paddingTop: spacing.lg, gap: spacing.lg },
-  genres: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
-  genre: {
-    backgroundColor: colors.surface,
-    borderColor: colors.border,
-    borderWidth: 1,
-    borderRadius: radius.pill,
-    paddingHorizontal: spacing.md,
-    paddingVertical: 4,
-  },
-  genreText: { color: colors.textMuted, fontSize: font.xs, fontWeight: '600' },
-  description: { color: colors.textMuted, fontSize: font.md, lineHeight: 22 },
-  cta: {
-    backgroundColor: colors.accent,
-    borderRadius: radius.pill,
-    paddingVertical: spacing.md + 2,
-    alignItems: 'center',
-  },
-  ctaDisabled: { backgroundColor: colors.surfaceAlt },
-  ctaText: { color: '#fff', fontSize: font.md, fontWeight: '800' },
-  listHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: spacing.sm },
-  sectionTitle: { color: colors.text, fontSize: font.lg, fontWeight: '700' },
-  orderToggle: { color: colors.accent, fontSize: font.sm, fontWeight: '600' },
-  row: {
-    flexDirection: 'row',
-    gap: spacing.md,
-    paddingHorizontal: spacing.lg,
-    paddingVertical: spacing.md,
-    alignItems: 'center',
-  },
-  thumb: {
-    width: 96,
-    height: 54,
-    borderRadius: radius.sm,
-    overflow: 'hidden',
-    backgroundColor: colors.surfaceAlt,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  playGlyph: { color: '#fff', fontSize: 18, textShadowColor: '#000', textShadowRadius: 6 },
-  progressTrack: { position: 'absolute', left: 0, right: 0, bottom: 0, height: 3, backgroundColor: 'rgba(255,255,255,0.25)' },
-  progressFill: { height: 3, backgroundColor: colors.accent },
-  segment: {
-    flexDirection: 'row',
-    backgroundColor: colors.surface,
-    borderRadius: radius.pill,
-    padding: 4,
-    borderWidth: 1,
-    borderColor: colors.border,
-  },
-  segmentItem: { flex: 1, alignItems: 'center', paddingVertical: spacing.sm, borderRadius: radius.pill },
-  segmentItemActive: { backgroundColor: colors.accentSoft },
-  segmentText: { color: colors.textMuted, fontSize: font.md, fontWeight: '700' },
-  segmentTextActive: { color: colors.accent },
-  epNumber: { color: colors.accent, fontSize: font.xs, fontWeight: '700' },
-  epTitle: { color: colors.text, fontSize: font.md, fontWeight: '600' },
-  epMeta: { color: colors.textFaint, fontSize: font.xs },
-  separator: {
-    height: StyleSheet.hairlineWidth,
-    backgroundColor: colors.border,
-    marginLeft: spacing.lg + 96 + spacing.md,
-  },
-  empty: { color: colors.textMuted, textAlign: 'center', padding: spacing.xxl },
+    container: { flex: 1, backgroundColor: colors.bg },
+    headerButtons: { flexDirection: 'row', gap: spacing.sm },
+    heart: {
+      width: 38,
+      height: 38,
+      borderRadius: 19,
+      alignItems: 'center',
+      justifyContent: 'center',
+      backgroundColor: 'rgba(0, 0, 0, 0.45)',
+    },
+    headRow: { flexDirection: 'row', paddingHorizontal: spacing.lg, gap: spacing.lg, alignItems: 'flex-end' },
+    cover: {
+      borderRadius: radius.md,
+      overflow: 'hidden',
+      backgroundColor: colors.surfaceAlt,
+      borderWidth: 2,
+      borderColor: colors.bg,
+    },
+    headText: { flex: 1, gap: spacing.xs, paddingBottom: spacing.xs },
+    title: { color: colors.text, fontSize: font.xl, fontWeight: '800' },
+    meta: { color: colors.textMuted, fontSize: font.sm },
+    body: { paddingHorizontal: spacing.lg, paddingTop: spacing.lg, gap: spacing.lg },
+    genres: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
+    genre: {
+      backgroundColor: colors.surface,
+      borderColor: colors.border,
+      borderWidth: 1,
+      borderRadius: radius.pill,
+      paddingHorizontal: spacing.md,
+      paddingVertical: 4,
+    },
+    genreText: { color: colors.textMuted, fontSize: font.xs, fontWeight: '600' },
+    description: { color: colors.textMuted, fontSize: font.md, lineHeight: 22 },
+    cta: {
+      backgroundColor: colors.accent,
+      borderRadius: radius.pill,
+      paddingVertical: spacing.md + 2,
+      alignItems: 'center',
+    },
+    ctaDisabled: { backgroundColor: colors.surfaceAlt },
+    ctaText: { color: '#fff', fontSize: font.md, fontWeight: '800' },
+    listHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: spacing.sm },
+    sectionTitle: { color: colors.text, fontSize: font.lg, fontWeight: '700' },
+    orderToggle: { color: colors.accent, fontSize: font.sm, fontWeight: '600' },
+    row: {
+      flexDirection: 'row',
+      gap: spacing.md,
+      paddingHorizontal: spacing.lg,
+      paddingVertical: spacing.md,
+      alignItems: 'center',
+    },
+    thumb: {
+      width: 96,
+      height: 54,
+      borderRadius: radius.sm,
+      overflow: 'hidden',
+      backgroundColor: colors.surfaceAlt,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    playGlyph: { color: '#fff', fontSize: 18, textShadowColor: '#000', textShadowRadius: 6 },
+    progressTrack: {
+      position: 'absolute',
+      left: 0,
+      right: 0,
+      bottom: 0,
+      height: 3,
+      backgroundColor: 'rgba(255,255,255,0.25)',
+    },
+    progressFill: { height: 3, backgroundColor: colors.accent },
+    segment: {
+      flexDirection: 'row',
+      backgroundColor: colors.surface,
+      borderRadius: radius.pill,
+      padding: 4,
+      borderWidth: 1,
+      borderColor: colors.border,
+    },
+    segmentItem: { flex: 1, alignItems: 'center', paddingVertical: spacing.sm, borderRadius: radius.pill },
+    segmentItemActive: { backgroundColor: colors.accentSoft },
+    segmentText: { color: colors.textMuted, fontSize: font.md, fontWeight: '700' },
+    segmentTextActive: { color: colors.accent },
+    epNumber: { color: colors.accent, fontSize: font.xs, fontWeight: '700' },
+    epTitle: { color: colors.text, fontSize: font.md, fontWeight: '600' },
+    epMeta: { color: colors.textFaint, fontSize: font.xs },
+    separator: {
+      height: StyleSheet.hairlineWidth,
+      backgroundColor: colors.border,
+      marginLeft: spacing.lg + 96 + spacing.md,
+    },
+    empty: { color: colors.textMuted, textAlign: 'center', padding: spacing.xxl },
   }),
 );

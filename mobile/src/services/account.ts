@@ -169,8 +169,11 @@ export async function signIn(email: string, password: string, queryClient: Query
   await startSession(session, queryClient, { pushSettings: false });
 }
 
-export async function register(name: string, email: string, password: string, queryClient: QueryClient) {
-  const session = await apiSend<Session>('POST', '/auth/register', { name, email, password });
+export async function register(
+  input: { name: string; email: string; password: string; dateOfBirth: string },
+  queryClient: QueryClient,
+) {
+  const session = await apiSend<Session>('POST', '/auth/register', input);
   await startSession(session, queryClient, { pushSettings: true });
 }
 
@@ -233,6 +236,28 @@ export function updateSettings(patch: Partial<Settings>) {
       .then((u) => useAuth.getState().setUser(u))
       .catch(() => undefined);
   }
+}
+
+/**
+ * Saves the date of birth for an account that doesn't have one yet. It can't be changed afterwards
+ * (the server refuses; an admin can correct mistakes).
+ */
+export async function addDateOfBirth(dateOfBirth: string) {
+  const user = await apiSend<User>('PATCH', '/me', { dateOfBirth });
+  useAuth.getState().setUser(user);
+  return user;
+}
+
+/**
+ * "Show mature content" (account setting; the server decides what it sends). Refetches everything so
+ * mature series appear or disappear at once; turning it off also blurs revealed covers again.
+ */
+export async function setShowMature(on: boolean, queryClient: QueryClient) {
+  const user = await apiSend<User>('PATCH', '/me', { settings: { showMature: on } });
+  useAuth.getState().setUser(user);
+  if (!on) useAppState.getState().clearRevealedMature();
+  await queryClient.invalidateQueries();
+  return user;
 }
 
 export async function updateName(name: string) {

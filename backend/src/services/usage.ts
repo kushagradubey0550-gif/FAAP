@@ -1,5 +1,5 @@
 /**
- * Storage accounting against the free-tier budget (R2_BUDGET_GB).
+ * Storage accounting against the free-tier budget (STORAGE_BUDGET_GB).
  *
  * Byte counts are not tracked by hand: `recompute*Bytes` ask storage for the real size of every
  * object an episode/series references, so the totals always match what is actually stored.
@@ -46,6 +46,9 @@ export async function recomputeSeriesBytes(seriesId: Types.ObjectId | string): P
   return bytes;
 }
 
+/** Backblaze B2: "free egress up to 3x storage" (monthly, averaged), backblaze.com/cloud-storage/pricing. */
+export const B2_FREE_EGRESS_MULTIPLIER = 3;
+
 export function usageLevel(percent: number): 'ok' | 'warning' | 'critical' {
   return percent >= CRITICAL_PERCENT ? 'critical' : percent >= WARN_PERCENT ? 'warning' : 'ok';
 }
@@ -54,6 +57,13 @@ export interface StorageUsage {
   usedBytes: number;
   budgetBytes: number;
   budgetGb: number;
+  /** b2 | r2 | s3 | local (from S3_ENDPOINT, or STORAGE_PROVIDER). */
+  provider: string;
+  /**
+   * Backblaze B2 only: downloads are free up to 3× the data stored (per month); more is billed, and
+   * an account without a card can't pay for it. null for other providers (R2 egress is free).
+   */
+  freeEgressBytesPerMonth: number | null;
   percent: number;
   level: 'ok' | 'warning' | 'critical';
   thresholds: { warningPercent: number; criticalPercent: number };
@@ -87,7 +97,9 @@ export async function storageUsage(): Promise<StorageUsage> {
   return {
     usedBytes,
     budgetBytes: env.budgetBytes,
-    budgetGb: env.R2_BUDGET_GB,
+    budgetGb: env.budgetGb,
+    provider: env.storageProvider,
+    freeEgressBytesPerMonth: env.storageProvider === 'b2' ? usedBytes * B2_FREE_EGRESS_MULTIPLIER : null,
     percent,
     level: usageLevel(percent),
     thresholds: { warningPercent: WARN_PERCENT, criticalPercent: CRITICAL_PERCENT },

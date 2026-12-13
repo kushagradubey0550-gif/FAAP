@@ -1,7 +1,6 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useFocusEffect } from '@react-navigation/native';
 import { useQueryClient } from '@tanstack/react-query';
-import { Image } from 'expo-image';
 import { useCallback, useState } from 'react';
 import { ActivityIndicator, FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
 import type { InboxItem } from '../api/types';
@@ -15,6 +14,7 @@ import { useInboxSeen } from '../store/inbox';
 import { font, makeStyles, radius, spacing, useColors } from '../theme';
 import { timeAgo } from '../utils/format';
 import { storedImage } from '../utils/imageSource';
+import { confirmMature, CoverImage } from '../components/MatureCover';
 
 const ICON: Record<InboxItem['type'], React.ComponentProps<typeof Ionicons>['name']> = {
   new_episode: 'sparkles',
@@ -42,7 +42,8 @@ export function NotificationsScreen({ navigation }: ScreenProps<'Notifications'>
 
   const isUnread = (i: InboxItem) => (signedIn ? !i.read : new Date(i.createdAt).getTime() > seenAtOpen);
 
-  if (inbox.isError && !inbox.data) return <ErrorState message={inbox.error.message} onRetry={() => void inbox.refetch()} />;
+  if (inbox.isError && !inbox.data)
+    return <ErrorState message={inbox.error.message} onRetry={() => void inbox.refetch()} />;
   if (inbox.isPending) return <ActivityIndicator color={c.accent} style={{ marginTop: spacing.xxl }} />;
 
   return (
@@ -82,13 +83,21 @@ export function NotificationsScreen({ navigation }: ScreenProps<'Notifications'>
       }
       renderItem={({ item }) => (
         <Pressable
-          onPress={() => openAppLink(item.url)}
+          onPress={() => confirmMature({ id: item.seriesId, isMature: item.isMature }, () => openAppLink(item.url))}
           style={({ pressed }) => [styles.row, pressed && { backgroundColor: c.surfaceAlt }]}
           accessibilityRole="button"
         >
           <View style={styles.thumb}>
             {item.imageUrl ? (
-              <Image source={storedImage(item.imageUrl)} style={StyleSheet.absoluteFill} contentFit="cover" cachePolicy="memory-disk" />
+              <CoverImage
+                source={storedImage(item.imageUrl)}
+                style={StyleSheet.absoluteFill}
+                contentFit="cover"
+                cachePolicy="memory-disk"
+                seriesId={item.seriesId}
+                isMature={item.isMature}
+                compact
+              />
             ) : (
               <Ionicons name={ICON[item.type]} size={22} color={c.accent} />
             )}

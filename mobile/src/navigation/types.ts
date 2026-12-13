@@ -28,6 +28,7 @@ export type RootStackParamList = {
   Badges: undefined;
   Page: { key: PageKey };
   DeleteAccount: undefined;
+  DateOfBirth: undefined;
 };
 
 export type ScreenProps<T extends keyof RootStackParamList> = NativeStackScreenProps<RootStackParamList, T>;

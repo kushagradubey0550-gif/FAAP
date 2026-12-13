@@ -19,3 +19,31 @@ backend/.s3rver/
 # Firebase service account for push (backend FCM_SERVICE_ACCOUNT_JSON may point to a file)
 *firebase-adminsdk*.json
 fcm-service-account.json
+
+# Content you ingest from your PC (large media files, never committed)
+/content/
+tools/ingest/sample-content/
+.ingest-state.json
+
+# Per-environment settings (e.g. tools/ingest/.env.production) hold secrets; only the examples are committed
+.env.*
+!.env.example
+!.env.*.example
+.ingest-state*.json
+
+# Keys and credentials anywhere in the repo (never committed)
+google-services.json
+GoogleService-Info.plist
+*service-account*.json
+credentials.json
+*.jks
+*.keystore
+*.p8
+*.p12
+*.pem
+*.key
+.claude/settings.local.json
+
+# Release build outputs (large; share APKs through Releases, not git)
+*.apk
+*.aab

@@ -37,7 +37,7 @@ function directStorage(): StorageDriver & DirectUploads {
   if (!supportsDirectUploads(storage)) {
     throw new AppError(
       501,
-      'Direct uploads need STORAGE_DRIVER=s3 (Cloudflare R2, or the local S3 emulator: npm run dev:s3)',
+      'Direct uploads need STORAGE_DRIVER=s3 (Backblaze B2, Cloudflare R2, or the local S3 emulator: npm run dev:s3)',
     );
   }
   return storage;

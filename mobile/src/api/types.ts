@@ -30,6 +30,8 @@ export interface Series {
   readingMode: ReadingMode;
   readingDirection: ReadingDirection;
   isFeatured: boolean;
+  /** 18+ series (only sent to readers allowed to see it). Covers are blurred until the reader confirms. */
+  isMature?: boolean;
   episodeCount: number;
   totalReads: number;
   ratingAvg: number;
@@ -69,7 +71,13 @@ export interface Page {
 export interface EpisodeDetail extends EpisodeSummary {
   pagesVersion: number;
   pages: Page[];
-  series: { id: string; title: string; readingMode: ReadingMode; readingDirection: ReadingDirection };
+  series: {
+    id: string;
+    title: string;
+    readingMode: ReadingMode;
+    readingDirection: ReadingDirection;
+    isMature?: boolean;
+  };
   /** Video episodes: how to play it (signed stream URL or YouTube id). Null for comics. */
   playback:
     | { source: 'r2'; streamUrl: string; durationSec: number }
@@ -99,7 +107,7 @@ export interface AppConfig {
 }
 
 export interface HomeEpisode extends EpisodeSummary {
-  series: { id: string; title: string; slug: string; coverUrl: string | null };
+  series: { id: string; title: string; slug: string; coverUrl: string | null; isMature?: boolean };
 }
 
 export interface HomeData {
@@ -116,6 +124,8 @@ export interface UserSettings {
   readingDirection: ReadingDirection | null;
   autoplayNext: boolean;
   dataSaver: boolean;
+  /** Account-only: show 18+ series (takes effect only for adults). */
+  showMature?: boolean;
   notifications: NotificationSettings;
 }
 
@@ -132,6 +142,11 @@ export interface User {
   email: string;
   avatarUrl: string | null;
   role: 'user' | 'admin';
+  /** YYYY-MM-DD; null for older accounts that haven't added it yet (can be added once). */
+  dateOfBirth: string | null;
+  isAdult: boolean;
+  /** Whether the server sends mature (18+) series to this account right now. */
+  canSeeMature: boolean;
   settings: UserSettings;
   streak: Streak;
   createdAt: string;
@@ -194,6 +209,7 @@ export interface ServerProgressItem extends EpisodeProgress {
   seriesId: string;
   seriesTitle: string;
   seriesCoverUrl: string | null;
+  seriesIsMature?: boolean;
   contentType: ContentType;
   number: number;
   title: string;
@@ -231,6 +247,8 @@ export interface InboxItem {
   episodeId: string | null;
   contentType: ContentType | null;
   imageUrl: string | null;
+  /** The image is a mature series' cover. */
+  isMature?: boolean;
   /** fap://read/<id>, fap://watch/<id>, fap://series/<id> or fap://home */
   url: string;
   createdAt: string;

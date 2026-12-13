@@ -9,6 +9,7 @@ import { issueTokens, revokeRefreshToken, rotateRefreshToken } from '../services
 import { sendMail } from '../services/mailer';
 import { bumpDaily, markActive } from '../services/stats';
 import { AppError } from '../utils/AppError';
+import { ADULT_AGE, birthCutoff, dateOfBirthSchema, isAdult, MIN_SIGNUP_AGE } from '../utils/age';
 import { ok } from '../utils/response';
 import { parse } from '../utils/validate';
 
@@ -23,12 +24,26 @@ const email = z.string().trim().toLowerCase().email().max(200);
 const newPassword = z.string().min(8, 'Use at least 8 characters').max(200);
 
 const loginSchema = z.object({ email, password: z.string().min(1).max(200) });
-const registerSchema = z.object({ name: z.string().trim().min(1).max(80), email, password: newPassword });
+const registerSchema = z.object({
+  name: z.string().trim().min(1).max(80),
+  email,
+  password: newPassword,
+  dateOfBirth: dateOfBirthSchema,
+});
 const refreshSchema = z.object({ refreshToken: z.string().min(1) });
 const forgotSchema = z.object({ email });
-const resetSchema = z.object({ email, code: z.string().trim().regex(/^\d{6}$/, 'Enter the 6-digit code'), password: newPassword });
+const resetSchema = z.object({
+  email,
+  code: z
+    .string()
+    .trim()
+    .regex(/^\d{6}$/, 'Enter the 6-digit code'),
+  password: newPassword,
+});
 const updateMeSchema = z.object({
   name: z.string().trim().min(1).max(80).optional(),
+  /** Only for accounts that don't have one yet; it can't be changed afterwards (an admin can correct it). */
+  dateOfBirth: dateOfBirthSchema.optional(),
   settings: z
     .object({
       theme: z.enum(['dark', 'light', 'system']),
@@ -37,6 +52,8 @@ const updateMeSchema = z.object({
       readingDirection: z.enum(READING_DIRECTIONS).nullable(),
       autoplayNext: z.boolean(),
       dataSaver: z.boolean(),
+      /** Needs a date of birth showing 18+. */
+      showMature: z.boolean(),
       notifications: z.object({ newEpisodes: z.boolean(), newSeries: z.boolean() }).partial(),
     })
     .partial()
@@ -45,6 +62,9 @@ const updateMeSchema = z.object({
 
 export async function register(req: Request, res: Response) {
   const body = parse(registerSchema, req.body);
+  if (body.dateOfBirth.getTime() > birthCutoff(MIN_SIGNUP_AGE).getTime()) {
+    throw AppError.badRequest(`You must be at least ${MIN_SIGNUP_AGE} to create an account`);
+  }
   if (await User.exists({ email: body.email })) {
     throw AppError.conflict('An account with this email already exists');
   }
@@ -52,6 +72,7 @@ export async function register(req: Request, res: Response) {
     name: body.name,
     email: body.email,
     passwordHash: await bcrypt.hash(body.password, BCRYPT_ROUNDS),
+    dateOfBirth: body.dateOfBirth,
   });
   const withTokens = await User.findById(user._id).select('+refreshTokens');
   const tokens = await issueTokens(withTokens!);
@@ -98,6 +119,24 @@ export async function updateMe(req: Request, res: Response) {
   const $unset: Record<string, ''> = {};
   if (body.name !== undefined) $set.name = body.name;
   const s = body.settings ?? {};
+
+  if (body.dateOfBirth !== undefined || s.showMature === true) {
+    const current = await User.findById(req.user!.id).select('dateOfBirth role').lean();
+    if (!current) throw AppError.unauthorized('User no longer exists');
+    let dob = current.dateOfBirth;
+    if (body.dateOfBirth !== undefined) {
+      if (dob && dob.getTime() !== body.dateOfBirth.getTime()) {
+        throw AppError.conflict("Your date of birth is already saved and can't be changed. Contact us if it's wrong.");
+      }
+      dob = body.dateOfBirth;
+      $set.dateOfBirth = dob;
+    }
+    if (s.showMature === true && current.role !== 'admin') {
+      if (!dob) throw AppError.badRequest('Add your date of birth first');
+      if (!isAdult(dob)) throw AppError.forbidden(`Mature content is only available from age ${ADULT_AGE}`);
+    }
+  }
+  if (s.showMature !== undefined) $set['settings.showMature'] = s.showMature;
   for (const key of ['theme', 'autoplayNext', 'dataSaver'] as const) {
     if (s[key] !== undefined) $set[`settings.${key}`] = s[key];
   }
@@ -108,7 +147,11 @@ export async function updateMe(req: Request, res: Response) {
   for (const [key, value] of Object.entries(s.notifications ?? {})) {
     if (value !== undefined) $set[`settings.notifications.${key}`] = value;
   }
-  const user = await User.findByIdAndUpdate(req.user!.id, { $set, $unset }, { returnDocument: 'after', runValidators: true });
+  const user = await User.findByIdAndUpdate(
+    req.user!.id,
+    { $set, $unset },
+    { returnDocument: 'after', runValidators: true },
+  );
   if (!user) throw AppError.unauthorized('User no longer exists');
   return ok(res, toPublicUser(user));
 }

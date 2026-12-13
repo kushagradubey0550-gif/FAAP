@@ -37,6 +37,12 @@ The backend must allow this origin in `CORS_ORIGINS` (the default `.env` does). 
 - **Users → Delete:** deletes a reader's account and all their data (the same as *Delete account* in the app). Use it for deletion requests that arrive by email. You type the user's email to confirm; admin accounts can't be deleted.
 - **Play Store:** use `<API host>/p/privacy` as the privacy-policy URL and `<API host>/p/delete-account` as the account-deletion URL. Review the default Terms and Privacy texts before launch; they describe what the app collects but are not legal advice.
 
+### Age gate
+- **Series → Mature (18+):** a checkbox on the series form (an 18+ badge in the list). Mature series are hidden from guests and under-18 readers, and from adults until they turn on "Show mature content" in the app. The ingest CLI sets it from `"mature": true` in `series.json`.
+- **Users → Age:** each reader's age (from the date of birth given at signup) and an 18+ badge if they turned mature content on. Click the age (or "Not set") to correct or clear a date of birth; readers can't change it themselves.
+
+Hosting the panel: a Render static site, see [docs/DEPLOYMENT.md](../docs/DEPLOYMENT.md). `VITE_API_URL` is built into the files, so redeploy after changing it.
+
 Browser uploads need the bucket's CORS rule to allow this origin and expose `ETag` (`npm run dev:s3` sets this up locally; see backend/README.md for R2).
 
 Sessions persist in localStorage. Expired access tokens are refreshed automatically, with one shared refresh request at a time.

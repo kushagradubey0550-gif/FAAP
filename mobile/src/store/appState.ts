@@ -1,6 +1,7 @@
 /**
  * Small device-only app state (never sent to the account): onboarding, streak reports waiting to
- * be sent, and which badges the reader has already been told about.
+ * be sent, which badges the reader has already been told about, and which mature series' covers they
+ * chose to show.
  */
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { create } from 'zustand';
@@ -22,11 +23,16 @@ interface AppState {
   pendingReads: PendingRead[];
   /** Earned badge keys already shown; null = not loaded yet for this account (first load is silent). */
   knownBadges: string[] | null;
+  /** Mature series whose covers the reader confirmed ("Show it"); others stay blurred. */
+  revealedMature: string[];
   finishOnboarding: () => void;
   addPendingRead: (p: PendingRead) => void;
   markReported: (localDate: string) => void;
   dropPendingRead: (localDate: string) => void;
   setKnownBadges: (keys: string[]) => void;
+  revealMature: (seriesId: string) => void;
+  /** Blurs every mature cover again (when "Show mature content" is turned off). */
+  clearRevealedMature: () => void;
   /** On sign-out / account deletion. */
   resetAccountState: () => void;
 }
@@ -38,6 +44,7 @@ export const useAppState = create<AppState>()(
       reportedDay: null,
       pendingReads: [],
       knownBadges: null,
+      revealedMature: [],
       finishOnboarding: () => set({ onboardingDone: true }),
       addPendingRead: (p) => set((s) => ({ pendingReads: [...s.pendingReads, p].slice(-MAX_PENDING) })),
       markReported: (localDate) =>
@@ -48,7 +55,10 @@ export const useAppState = create<AppState>()(
       dropPendingRead: (localDate) =>
         set((s) => ({ pendingReads: s.pendingReads.filter((p) => p.localDate !== localDate) })),
       setKnownBadges: (keys) => set({ knownBadges: keys }),
-      resetAccountState: () => set({ reportedDay: null, pendingReads: [], knownBadges: null }),
+      revealMature: (id) =>
+        set((s) => (s.revealedMature.includes(id) ? s : { revealedMature: [...s.revealedMature, id].slice(-500) })),
+      clearRevealedMature: () => set({ revealedMature: [] }),
+      resetAccountState: () => set({ reportedDay: null, pendingReads: [], knownBadges: null, revealedMature: [] }),
     }),
     {
       name: 'app-state',
@@ -58,6 +68,7 @@ export const useAppState = create<AppState>()(
         reportedDay: s.reportedDay,
         pendingReads: s.pendingReads,
         knownBadges: s.knownBadges,
+        revealedMature: s.revealedMature,
       }),
     },
   ),

@@ -392,7 +392,8 @@ describe('admin panel support (Step 3)', () => {
     expect(res.body.data).toEqual({
       directUploads: true,
       serverPdfProcessing: true,
-      budgetGb: env.R2_BUDGET_GB,
+      budgetGb: env.budgetGb,
+      storageProvider: 's3', // the test emulator's endpoint is neither B2 nor R2
       uploadPartSizeMb: 5,
     });
   });

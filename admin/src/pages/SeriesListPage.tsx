@@ -82,6 +82,7 @@ export function SeriesListPage() {
                     {s.isPublished ? 'Published' : 'Hidden'}
                   </span>
                   {s.isFeatured && <span className="badge badge-featured">Featured</span>}
+                  {s.isMature && <span className="badge badge-failed">18+</span>}
                 </td>
               </tr>
             ))}

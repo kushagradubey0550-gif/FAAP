@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { env } from '../config/env';
 import { CONTENT_TYPES, Episode, VISIBLE_EPISODE, type ContentType, type IEpisode } from '../models/Episode';
 import { Series, SERIES_STATUSES, type ISeries } from '../models/Series';
+import { assertMatureAllowed, matureSeriesExclusion, visibleSeriesFilter } from '../services/matureContent';
 import { AppError } from '../utils/AppError';
 import { ok } from '../utils/response';
 import { baseUrlOf, serializeEpisodeDetail, serializeEpisodeSummary, serializeSeries } from '../utils/serializers';
@@ -26,7 +27,13 @@ const listQuerySchema = paginationSchema.extend({
   ids: z
     .string()
     .max(100 * 25)
-    .transform((v) => v.split(',').map((x) => x.trim()).filter((x) => isValidObjectId(x)).slice(0, 100))
+    .transform((v) =>
+      v
+        .split(',')
+        .map((x) => x.trim())
+        .filter((x) => isValidObjectId(x))
+        .slice(0, 100),
+    )
     .optional(),
   sort: z.enum(['latest', 'popular', 'az', 'updated']).default('latest'),
 });
@@ -40,7 +47,7 @@ const SORTS: Record<z.infer<typeof listQuerySchema>['sort'], Record<string, Sort
 
 export async function listSeries(req: Request, res: Response) {
   const q = parse(listQuerySchema, req.query);
-  const filter: QueryFilter<ISeries> = { isPublished: true };
+  const filter: QueryFilter<ISeries> = await visibleSeriesFilter(req);
   if (q.search) filter.title = { $regex: escapeRegex(q.search), $options: 'i' };
   if (q.genre) filter.genres = { $regex: `^${escapeRegex(q.genre)}$`, $options: 'i' };
   if (q.status) filter.status = q.status;
@@ -62,12 +69,13 @@ export async function listSeries(req: Request, res: Response) {
   });
 }
 
-/** Accepts either an ObjectId or a slug. */
+/** Accepts either an ObjectId or a slug. Mature series → 403 MATURE_CONTENT unless this reader may see them. */
 async function findVisibleSeries(req: Request, idOrSlug: string) {
   const filter: QueryFilter<ISeries> = isValidObjectId(idOrSlug) ? { _id: idOrSlug } : { slug: idOrSlug };
   if (!isAdmin(req)) filter.isPublished = true;
   const series = await Series.findOne(filter).lean();
   if (!series) throw AppError.notFound('Series not found');
+  await assertMatureAllowed(req, series);
   return series;
 }
 
@@ -89,8 +97,8 @@ export async function recommendations(req: Request, res: Response) {
   const { limit } = parse(z.object({ limit: z.coerce.number().int().min(1).max(20).default(10) }), req.query);
   const series = await findVisibleSeries(req, String(req.params.id));
   const base: QueryFilter<ISeries> = {
+    ...(await visibleSeriesFilter(req)),
     _id: { $ne: series._id },
-    isPublished: true,
     $or: [{ hasComics: true }, { hasVideos: true }],
   };
   const genres = (series.genres ?? []).map((g) => g.toLowerCase());
@@ -120,14 +128,17 @@ export async function recommendations(req: Request, res: Response) {
 }
 
 /** GET /genres — genres of published series with counts, for search filters. */
-export async function listGenres(_req: Request, res: Response) {
+export async function listGenres(req: Request, res: Response) {
   const rows = await Series.aggregate<{ _id: string; count: number }>([
-    { $match: { isPublished: true } },
+    { $match: await visibleSeriesFilter(req) },
     { $unwind: '$genres' },
     { $group: { _id: '$genres', count: { $sum: 1 } } },
     { $sort: { count: -1, _id: 1 } },
   ]);
-  return ok(res, rows.map((r) => ({ genre: r._id, count: r.count })));
+  return ok(
+    res,
+    rows.map((r) => ({ genre: r._id, count: r.count })),
+  );
 }
 
 export async function listSeriesEpisodes(req: Request, res: Response) {
@@ -160,6 +171,7 @@ export async function getEpisode(req: Request, res: Response) {
 
   const series = await Series.findOne({ _id: episode.seriesId, ...(admin ? {} : { isPublished: true }) }).lean();
   if (!series) throw AppError.notFound('Episode not found');
+  await assertMatureAllowed(req, series);
 
   // Monetization is behind a feature flag; when off, every episode is free to read.
   if (env.MONETIZATION_ENABLED && episode.accessType !== 'free' && !admin) {
@@ -191,6 +203,7 @@ export async function getEpisode(req: Request, res: Response) {
       title: series.title,
       readingMode: series.readingMode,
       readingDirection: series.readingDirection,
+      isMature: series.isMature ?? false,
     },
     prevEpisodeId: prev ? String(prev._id) : null,
     nextEpisodeId: next ? String(next._id) : null,
@@ -213,13 +226,18 @@ export async function getConfig(_req: Request, res: Response) {
 const HOME_ROW = 12;
 
 /** Latest visible episodes of one type, each with a small series card (published series only). */
-async function latestEpisodes(type: ContentType, base: string) {
-  const episodes = await Episode.find({ contentType: type, ...VISIBLE_EPISODE })
+async function latestEpisodes(
+  type: ContentType,
+  base: string,
+  seriesFilter: QueryFilter<ISeries>,
+  episodeExclusion: QueryFilter<IEpisode>,
+) {
+  const episodes = await Episode.find({ contentType: type, ...VISIBLE_EPISODE, ...episodeExclusion })
     .sort({ publishedAt: -1 })
     .limit(HOME_ROW * 3)
     .lean();
   const seriesIds = [...new Set(episodes.map((e) => String(e.seriesId)))];
-  const seriesList = await Series.find({ _id: { $in: seriesIds }, isPublished: true }).lean();
+  const seriesList = await Series.find({ ...seriesFilter, _id: { $in: seriesIds } }).lean();
   const seriesById = new Map(seriesList.map((s) => [String(s._id), s]));
   const rows = episodes.filter((e) => seriesById.has(String(e.seriesId))).slice(0, HOME_ROW);
   return Promise.all(
@@ -228,7 +246,7 @@ async function latestEpisodes(type: ContentType, base: string) {
       const card = await serializeSeries(s, base);
       return {
         ...(await serializeEpisodeSummary(e, base)),
-        series: { id: card.id, title: card.title, slug: card.slug, coverUrl: card.coverUrl },
+        series: { id: card.id, title: card.title, slug: card.slug, coverUrl: card.coverUrl, isMature: card.isMature },
       };
     }),
   );
@@ -240,15 +258,15 @@ async function latestEpisodes(type: ContentType, base: string) {
  */
 export async function getHome(req: Request, res: Response) {
   const base = baseUrlOf(req);
-  const published = { isPublished: true };
+  const [published, exclusion] = await Promise.all([visibleSeriesFilter(req), matureSeriesExclusion(req)]);
   const [featured, popular, latestComics, latestVideos, topGenres] = await Promise.all([
     Series.find({ ...published, isFeatured: true })
       .sort({ updatedAt: -1 })
       .limit(10)
       .lean(),
     Series.find(published).sort({ totalReads: -1, createdAt: -1 }).limit(HOME_ROW).lean(),
-    latestEpisodes('comic', base),
-    latestEpisodes('video', base),
+    latestEpisodes('comic', base, published, exclusion),
+    latestEpisodes('video', base, published, exclusion),
     Series.aggregate<{ _id: string; count: number }>([
       { $match: published },
       { $unwind: '$genres' },

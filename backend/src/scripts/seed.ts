@@ -6,6 +6,8 @@
  * lives in the repo. Episodes are run through the real PDF pipeline.
  *
  * Safe to re-run: it only touches the admin account and the two sample series.
+ * `npm run seed -- --admin-only` creates/resets only the admin (for a production database) and
+ * refuses the default or a short password.
  */
 import bcrypt from 'bcryptjs';
 import fs from 'node:fs/promises';
@@ -25,8 +27,11 @@ import { storage } from '../services/storage';
 import { recomputeSeriesBytes } from '../services/usage';
 import { runMigrations } from '../jobs/migrations';
 
+const DEFAULT_ADMIN_PASSWORD = 'admin12345';
 const ADMIN_EMAIL = (process.env.SEED_ADMIN_EMAIL ?? 'admin@fap.local').toLowerCase();
-const ADMIN_PASSWORD = process.env.SEED_ADMIN_PASSWORD ?? 'admin12345';
+const ADMIN_PASSWORD = process.env.SEED_ADMIN_PASSWORD ?? DEFAULT_ADMIN_PASSWORD;
+/** `npm run seed -- --admin-only`: only create/reset the admin (production), no sample series. */
+const ADMIN_ONLY = process.argv.includes('--admin-only');
 
 type Palette = [number, number, number][];
 
@@ -173,6 +178,9 @@ async function removeSeriesCompletely(slug: string) {
 }
 
 async function main() {
+  if (ADMIN_ONLY && (ADMIN_PASSWORD === DEFAULT_ADMIN_PASSWORD || ADMIN_PASSWORD.length < 12)) {
+    throw new Error('Set SEED_ADMIN_PASSWORD to a strong password (12+ characters) before seeding a real database.');
+  }
   await connectDb(env.MONGO_URI);
   await User.syncIndexes();
   await runMigrations();
@@ -185,6 +193,7 @@ async function main() {
     { upsert: true, setDefaultsOnInsert: true },
   );
   console.log(`✔ admin user: ${ADMIN_EMAIL} / ${ADMIN_PASSWORD}`);
+  if (ADMIN_ONLY) return;
 
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'fap-seed-'));
   try {

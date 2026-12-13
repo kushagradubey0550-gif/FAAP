@@ -40,3 +40,6 @@ export const useAuth = create<AuthState>()(
 );
 
 export const isSignedIn = () => !!useAuth.getState().refreshToken;
+
+/** Whether the server currently sends mature (18+) series to this account (never for guests). */
+export const useCanSeeMature = () => useAuth((s) => !!s.refreshToken && !!s.user?.canSeeMature);

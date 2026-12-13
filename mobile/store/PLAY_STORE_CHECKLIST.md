@@ -7,7 +7,7 @@ Work top to bottom. Items marked **(owner)** need your accounts or decisions; ev
 - [ ] **(owner) Deployed API over https.** Release builds can't use your PC: Android blocks plain `http` in release builds, and `app.config.ts` refuses to start an EAS build unless `EXPO_PUBLIC_API_URL` is `https://…/api`. Hosting is still an open decision (PROJECT.md §14).
 - [ ] **(owner) Final app name.** It's `FAP` now (`EXPO_PUBLIC_APP_NAME` or `app.json`). Play reviews the name together with the content rating, so settle it before the listing goes in.
 - [ ] **(owner) Package name.** It's `com.fap.reader` (`app.json` → `android.package`). **You can't change it after the first upload to Play.** If you want a different one, change it now.
-- [ ] **(owner) 18+ content.** If any series is mature, the age gate in the app must be built first (still to be designed; see PROJECT.md §14), and the content-rating answers in section 4 must match.
+- [ ] **(owner) 18+ content.** The age gate is built (date of birth at signup, 13+ to sign up; series flagged **Mature (18+)** in admin are only sent to signed-in adults who turned on Settings → Show mature content, with blurred covers). Flag every mature series before release, and make the content-rating answers in section 4 match.
 - [ ] Review the Terms and Privacy texts in admin → **Pages**. The defaults describe what the app collects, but they aren't legal advice.
 - [ ] Set the **feedback email** in admin → Pages → Contact. It powers "Send feedback" in the app and the "without the app" path on the account-deletion page.
 
@@ -27,7 +27,9 @@ eas env:create --environment preview    --name EXPO_PUBLIC_API_URL --value https
 eas env:create --environment production --name EXPO_PUBLIC_API_URL --value https://YOUR-API/api --visibility plaintext
 # optional crash reporting:
 eas env:create --environment production --name EXPO_PUBLIC_SENTRY_DSN --value https://...ingest.sentry.io/... --visibility plaintext
-# optional push (Firebase): upload google-services.json as a file variable, see https://docs.expo.dev/build-reference/variables/
+# optional push (Firebase): google-services.json is git-ignored, so upload it as a file variable (app.config.ts reads it)
+eas env:create --environment preview    --name GOOGLE_SERVICES_JSON --type file --value ./google-services.json --visibility secret
+eas env:create --environment production --name GOOGLE_SERVICES_JSON --type file --value ./google-services.json --visibility secret
 ```
 
 `EXPO_PUBLIC_*` values are built into the app, so they're not secrets. Never put the backend's secrets here.
@@ -56,7 +58,7 @@ The free EAS plan includes a monthly quota of Android builds in a shared queue (
   - violence, sexual content, crude language as found in your comics and videos;
   - **user interaction: yes**, readers can post comments that other readers see (reporting, blocking and moderation exist);
   - shares location: no; digital purchases: no.
-  - If the result is Mature 17+ / PEGI 18, the age gate in the app must be live before release.
+  - If the result is Mature 17+ / PEGI 18: the age gate is live; mention it in the questionnaire's notes (date of birth at signup, mature content off by default and only for adults).
 - [ ] **News app:** no. **Government app:** no. **Financial features:** none. **Health:** none.
 
 ### Data safety answers
@@ -68,6 +70,7 @@ Data is **encrypted in transit** (https), and users **can ask for deletion** (in
 | Personal info → Name                               | Yes                                  | Account management (display name next to comments)                                                         | Optional: only with an account             |
 | Personal info → Email address                      | Yes                                  | Account management, password-reset email                                                                   | Optional: only with an account             |
 | Personal info → User IDs                           | Yes                                  | Account management                                                                                         | Optional: only with an account             |
+| Personal info → Other info (date of birth)         | Yes                                  | Account management (minimum age 13), app functionality (mature content only for adults)                    | Optional: only with an account             |
 | App activity → App interactions                    | Yes                                  | App functionality (reading progress, favorites, likes, ratings, streaks), analytics (read counts in admin) | Optional: only with an account             |
 | App activity → Other user-generated content        | Yes                                  | App functionality (comments)                                                                               | Optional                                   |
 | Device or other IDs                                | Yes                                  | App functionality (push-notification token)                                                                | Optional: only with an account and push on |

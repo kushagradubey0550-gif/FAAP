@@ -7,6 +7,7 @@ import { Comment, type IComment } from '../models/Comment';
 import { Episode, VISIBLE_EPISODE } from '../models/Episode';
 import { Report, REPORT_REASONS } from '../models/Report';
 import { User } from '../models/User';
+import { assertSeriesAllowedById } from '../services/matureContent';
 import { bumpDaily, markActive } from '../services/stats';
 import { AppError } from '../utils/AppError';
 import { cleanText, maskProfanity } from '../utils/profanity';
@@ -24,7 +25,9 @@ type LeanComment = IComment & { _id: Types.ObjectId };
 
 /** Shape returned to the app. `user` is null for deleted accounts. */
 export async function serializeComments(list: LeanComment[], viewerId?: string, isAdmin = false) {
-  const users = await User.find({ _id: { $in: [...new Set(list.filter((c) => c.userId).map((c) => String(c.userId)))] } })
+  const users = await User.find({
+    _id: { $in: [...new Set(list.filter((c) => c.userId).map((c) => String(c.userId)))] },
+  })
     .select('name')
     .lean();
   const names = new Map(users.map((u) => [String(u._id), u.name]));
@@ -55,7 +58,11 @@ async function viewer(req: Request) {
 export async function list(req: Request, res: Response) {
   const episodeId = assertObjectId(String(req.params.id), 'Episode');
   const q = parse(listSchema, req.query);
-  if (!(await Episode.exists({ _id: episodeId, ...VISIBLE_EPISODE }))) throw AppError.notFound('Episode not found');
+  const ep = await Episode.findOne({ _id: episodeId, ...VISIBLE_EPISODE })
+    .select('seriesId')
+    .lean();
+  if (!ep) throw AppError.notFound('Episode not found');
+  await assertSeriesAllowedById(req, ep.seriesId);
   const v = await viewer(req);
 
   const filter: Record<string, unknown> = {
@@ -98,8 +105,11 @@ export async function create(req: Request, res: Response) {
   if (!text) throw AppError.badRequest('Write something first');
   if (text.length > 1000) throw AppError.badRequest('Comments can be up to 1000 characters');
 
-  const episode = await Episode.findOne({ _id: episodeId, ...VISIBLE_EPISODE }).select('seriesId').lean();
+  const episode = await Episode.findOne({ _id: episodeId, ...VISIBLE_EPISODE })
+    .select('seriesId')
+    .lean();
   if (!episode) throw AppError.notFound('Episode not found');
+  await assertSeriesAllowedById(req, episode.seriesId);
 
   let parentId: Types.ObjectId | undefined;
   if (body.parentId) {
@@ -137,7 +147,11 @@ export async function deleteComment(comment: LeanComment) {
     { $set: { status: 'resolved', action: 'deleted', resolvedAt: new Date() } },
   );
   if (visibleRemoved) {
-    await Episode.updateOne({ _id: comment.episodeId }, { $inc: { commentCount: -visibleRemoved } }, { timestamps: false });
+    await Episode.updateOne(
+      { _id: comment.episodeId },
+      { $inc: { commentCount: -visibleRemoved } },
+      { timestamps: false },
+    );
   }
   if (comment.parentId && !comment.isHidden) {
     await Comment.updateOne({ _id: comment.parentId }, { $inc: { replyCount: -1 } }, { timestamps: false });
@@ -163,11 +177,14 @@ export async function setHidden(comment: LeanComment, hidden: boolean, reason?: 
   if (comment.isHidden === hidden) return;
   await Comment.updateOne(
     { _id: comment._id },
-    hidden ? { $set: { isHidden: true, hiddenReason: reason } } : { $set: { isHidden: false }, $unset: { hiddenReason: '' } },
+    hidden
+      ? { $set: { isHidden: true, hiddenReason: reason } }
+      : { $set: { isHidden: false }, $unset: { hiddenReason: '' } },
   );
   const d = hidden ? -1 : 1;
   await Episode.updateOne({ _id: comment.episodeId }, { $inc: { commentCount: d } }, { timestamps: false });
-  if (comment.parentId) await Comment.updateOne({ _id: comment.parentId }, { $inc: { replyCount: d } }, { timestamps: false });
+  if (comment.parentId)
+    await Comment.updateOne({ _id: comment.parentId }, { $inc: { replyCount: d } }, { timestamps: false });
 }
 
 /** POST /comments/:id/report — one report per reader; enough reports hide the comment until reviewed. */

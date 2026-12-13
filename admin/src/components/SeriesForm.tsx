@@ -12,6 +12,7 @@ const EMPTY: SeriesInput = {
   readingDirection: 'ltr',
   isFeatured: false,
   isPublished: false,
+  isMature: false,
 };
 
 export function SeriesForm(props: {
@@ -106,7 +107,17 @@ export function SeriesForm(props: {
           <input type="checkbox" checked={form.isFeatured} onChange={(e) => set('isFeatured', e.target.checked)} />
           Featured
         </label>
+        <label className="check">
+          <input type="checkbox" checked={form.isMature} onChange={(e) => set('isMature', e.target.checked)} />
+          Mature (18+)
+        </label>
       </div>
+      {form.isMature && (
+        <p className="hint">
+          Hidden from guests, readers under 18 and readers who haven't turned on "Show mature content". Covers are
+          blurred in the app until the reader taps to confirm, and share links don't show the title or cover.
+        </p>
+      )}
       <ErrorBox error={error} />
       <div className="row">
         <button type="submit" className="primary" disabled={busy}>

@@ -35,6 +35,8 @@ const seriesBody = z.object({
   readingDirection: z.enum(READING_DIRECTIONS).default('ltr'),
   isFeatured: z.boolean().default(false),
   isPublished: z.boolean().default(false),
+  /** 18+: only adults who turned on "Show mature content" see it. */
+  isMature: z.boolean().default(false),
 });
 
 // For PATCH every field is optional and nothing gets a default.
@@ -48,6 +50,7 @@ const seriesPatch = z
     readingDirection: z.enum(READING_DIRECTIONS),
     isFeatured: z.boolean(),
     isPublished: z.boolean(),
+    isMature: z.boolean(),
   })
   .partial();
 

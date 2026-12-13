@@ -1,16 +1,16 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
-import { Image } from 'expo-image';
 import { useCallback, useMemo, useState } from 'react';
 import { FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
 import type { ContentType } from '../api/types';
 import { EmptyState } from '../components/StateViews';
 import type { TabScreenProps } from '../navigation/types';
 import { syncNow } from '../services/account';
-import { useAuth } from '../store/auth';
+import { useAuth, useCanSeeMature } from '../store/auth';
 import { progressFraction, useProgress, type ProgressEntry } from '../store/progress';
 import { font, makeStyles, radius, spacing, useColors } from '../theme';
 import { formatDuration, timeAgo } from '../utils/format';
 import { storedImage } from '../utils/imageSource';
+import { confirmMature, CoverImage } from '../components/MatureCover';
 
 const FILTERS: { key: ContentType | undefined; label: string }[] = [
   { key: undefined, label: 'All' },
@@ -26,14 +26,15 @@ export function HistoryScreen({ navigation }: TabScreenProps<'History'>) {
   const colors = useColors();
   const entries = useProgress((s) => s.entries);
   const signedIn = useAuth((s) => !!s.refreshToken);
+  const canSeeMature = useCanSeeMature();
   const [filter, setFilter] = useState<ContentType | undefined>();
 
   const items = useMemo(
     () =>
       Object.values(entries)
-        .filter((e) => !filter || e.contentType === filter)
+        .filter((e) => (!filter || e.contentType === filter) && (canSeeMature || !e.seriesIsMature))
         .sort((a, b) => b.updatedAt - a.updatedAt),
-    [entries, filter],
+    [entries, filter, canSeeMature],
   );
 
   const [refreshing, setRefreshing] = useState(false);
@@ -65,7 +66,11 @@ export function HistoryScreen({ navigation }: TabScreenProps<'History'>) {
             {FILTERS.map((f) => {
               const active = filter === f.key;
               return (
-                <Pressable key={f.label} onPress={() => setFilter(f.key)} style={[styles.chip, active && styles.chipActive]}>
+                <Pressable
+                  key={f.label}
+                  onPress={() => setFilter(f.key)}
+                  style={[styles.chip, active && styles.chipActive]}
+                >
                   <Text style={[styles.chipText, active && styles.chipTextActive]}>{f.label}</Text>
                 </Pressable>
               );
@@ -90,7 +95,12 @@ export function HistoryScreen({ navigation }: TabScreenProps<'History'>) {
       }
       refreshControl={
         signedIn ? (
-          <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.accent} colors={[colors.accent]} />
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={onRefresh}
+            tintColor={colors.accent}
+            colors={[colors.accent]}
+          />
         ) : undefined
       }
     />
@@ -114,13 +124,19 @@ function HistoryRow({ entry, onPress }: { entry: ProgressEntry; onPress: () => v
         : 'Started';
 
   return (
-    <Pressable onPress={onPress} style={({ pressed }) => [styles.row, pressed && { opacity: 0.85 }]}>
+    <Pressable
+      onPress={() => confirmMature({ id: entry.seriesId, isMature: entry.seriesIsMature }, onPress)}
+      style={({ pressed }) => [styles.row, pressed && { opacity: 0.85 }]}
+    >
       <View style={styles.thumb}>
         {entry.thumbnailUrl ? (
-          <Image
+          <CoverImage
             source={storedImage(entry.thumbnailUrl)}
             style={StyleSheet.absoluteFill}
             contentFit="cover"
+            seriesId={entry.seriesId}
+            isMature={entry.seriesIsMature}
+            compact
           />
         ) : null}
         {isVideo && (

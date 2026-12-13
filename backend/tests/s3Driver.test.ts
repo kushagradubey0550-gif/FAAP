@@ -2,14 +2,18 @@
  * S3 storage driver against a real S3-compatible API.
  *
  * By default this starts s3rver (an in-process S3 emulator). To run the same checks
- * against Cloudflare R2 or another provider, set S3_TEST_ENDPOINT, S3_TEST_BUCKET,
- * S3_TEST_ACCESS_KEY, S3_TEST_SECRET_KEY (and optionally S3_TEST_REGION). Objects are
- * written under a unique prefix and removed afterwards.
+ * against Backblaze B2, Cloudflare R2 or another provider, set S3_TEST_ENDPOINT, S3_TEST_BUCKET,
+ * S3_TEST_ACCESS_KEY, S3_TEST_SECRET_KEY and S3_TEST_REGION (B2: the region in the endpoint, e.g.
+ * us-west-004; R2: auto), optionally S3_TEST_FORCE_PATH_STYLE=false. Objects are written under a
+ * unique prefix and removed afterwards.
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DeleteObjectsCommand, S3Client } from '@aws-sdk/client-s3';
+import { detectStorageProvider, withScheme } from '../src/config/env';
+import { useContentMd5 } from '../src/services/storage/contentMd5';
 import { S3StorageDriver } from '../src/services/storage/s3Driver';
 
 // s3rver ships without type definitions.
@@ -26,6 +30,7 @@ const prefix = `test-${crypto.randomUUID()}/`;
 let server: InstanceType<typeof S3rver> | undefined;
 let tmpDir = '';
 let driver: S3StorageDriver;
+let endpointUsed = '';
 
 beforeAll(async () => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fap-s3-'));
@@ -47,9 +52,10 @@ beforeAll(async () => {
     bucket: BUCKET,
     accessKeyId: process.env.S3_TEST_ACCESS_KEY ?? 'S3RVER',
     secretAccessKey: process.env.S3_TEST_SECRET_KEY ?? 'S3RVER',
-    forcePathStyle: true,
+    forcePathStyle: process.env.S3_TEST_FORCE_PATH_STYLE !== 'false',
     signedUrlTtlSeconds: 300,
   });
+  endpointUsed = endpoint;
 });
 
 afterAll(async () => {
@@ -119,5 +125,103 @@ describe(`S3 storage driver (${external ? 'external endpoint' : 's3rver'})`, () 
     for (const n of [2, 3]) {
       expect((await fetch(await driver.signedUrl(`${base}pages/${n}.webp`))).status).toBe(404);
     }
+  });
+
+  it('accepts a browser-style PUT to a presigned URL (Content-Type is part of the signature)', async () => {
+    const key = `${prefix}public/series/s2/cover.webp`;
+    const url = await driver.presignPut(key, 'image/webp', 600);
+    expect(url).not.toMatch(/x-amz-checksum|x-amz-sdk-checksum/i); // no checksum the client would have to send
+    expect(new URL(url).searchParams.get('X-Amz-SignedHeaders')).toBe('content-type;host');
+    const put = await fetch(url, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'image/webp' },
+      body: Buffer.from('img'),
+    });
+    expect(put.status).toBe(200);
+    expect(await (await fetch(await driver.signedUrl(key))).text()).toBe('img');
+
+    // Real providers enforce the signed Content-Type; the s3rver emulator doesn't check it.
+    if (external) {
+      const wrongType = await fetch(url, { method: 'PUT', headers: { 'Content-Type': 'text/plain' }, body: 'x' });
+      expect(wrongType.status).toBeGreaterThanOrEqual(400);
+    }
+  });
+
+  it('does a multipart upload through presigned part URLs, and aborts one', async () => {
+    const key = `${prefix}videos/v2/video.mp4`;
+    const part1 = crypto.randomBytes(5 * 1024 * 1024); // every part but the last must be ≥ 5 MB
+    const part2 = crypto.randomBytes(300 * 1024);
+    const uploadId = await driver.createMultipartUpload(key, 'video/mp4');
+    const parts = [];
+    for (const [i, body] of [part1, part2].entries()) {
+      const url = await driver.presignUploadPart(key, uploadId, i + 1, 600);
+      expect(url).not.toMatch(/x-amz-checksum|x-amz-sdk-checksum/i);
+      const res = await fetch(url, { method: 'PUT', body });
+      expect(res.status).toBe(200);
+      const etag = res.headers.get('etag');
+      expect(etag).toBeTruthy();
+      parts.push({ partNumber: i + 1, etag: etag! });
+    }
+    await driver.completeMultipartUpload(key, uploadId, parts.reverse()); // order doesn't matter
+    expect(await driver.size(key)).toBe(part1.length + part2.length);
+    const tail = await fetch(await driver.signedUrl(key), {
+      headers: { Range: `bytes=${part1.length}-${part1.length + 9}` },
+    });
+    expect(tail.status).toBe(206);
+    expect(Buffer.from(await tail.arrayBuffer()).equals(part2.subarray(0, 10))).toBe(true);
+
+    // AbortMultipartUpload: real providers only (s3rver doesn't implement it).
+    if (external) {
+      const abandonedKey = `${prefix}videos/v3/video.mp4`;
+      const abandoned = await driver.createMultipartUpload(abandonedKey, 'video/mp4');
+      await expect(driver.abortMultipartUpload(abandonedKey, abandoned)).resolves.toBeUndefined();
+    }
+  });
+
+  it('sends Content-MD5 instead of the SDK CRC32 header on calls that need a checksum (B2 rejects CRC32)', async () => {
+    const client = new S3Client({
+      endpoint: endpointUsed,
+      region: process.env.S3_TEST_REGION ?? (external ? 'auto' : 'us-east-1'),
+      forcePathStyle: true,
+      credentials: {
+        accessKeyId: process.env.S3_TEST_ACCESS_KEY ?? 'S3RVER',
+        secretAccessKey: process.env.S3_TEST_SECRET_KEY ?? 'S3RVER',
+      },
+      requestChecksumCalculation: 'WHEN_REQUIRED',
+      responseChecksumValidation: 'WHEN_REQUIRED',
+    });
+    useContentMd5(client);
+    const seen: Record<string, string>[] = [];
+    client.middlewareStack.add(
+      (next) => async (args) => {
+        seen.push({ ...(args.request as { headers: Record<string, string> }).headers });
+        return next(args);
+      },
+      { step: 'finalizeRequest', name: 'captureHeaders' },
+    );
+    await driver.putBuffer(`${prefix}md5/a.txt`, Buffer.from('a'), 'text/plain');
+    await client.send(
+      new DeleteObjectsCommand({ Bucket: BUCKET, Delete: { Objects: [{ Key: `${prefix}md5/a.txt` }], Quiet: true } }),
+    );
+    const headers = Object.fromEntries(Object.entries(seen[0]!).map(([k, v]) => [k.toLowerCase(), v]));
+    expect(headers['content-md5']).toMatch(/^[A-Za-z0-9+/]+=*$/);
+    expect(
+      Object.keys(headers).filter((h) => h.startsWith('x-amz-checksum-') || h === 'x-amz-sdk-checksum-algorithm'),
+    ).toEqual([]);
+    expect((await fetch(await driver.signedUrl(`${prefix}md5/a.txt`))).status).toBe(404);
+  });
+});
+
+describe('detectStorageProvider', () => {
+  it('tells B2, R2 and other S3 endpoints apart, and lets STORAGE_PROVIDER override', () => {
+    expect(detectStorageProvider('s3', undefined, 'https://s3.us-west-004.backblazeb2.com')).toBe('b2');
+    expect(detectStorageProvider('s3', undefined, 'https://abc123.r2.cloudflarestorage.com')).toBe('r2');
+    expect(detectStorageProvider('s3', undefined, 'http://127.0.0.1:4569')).toBe('s3');
+    expect(detectStorageProvider('s3', undefined, undefined)).toBe('s3');
+    expect(detectStorageProvider('s3', 'b2', 'http://127.0.0.1:4569')).toBe('b2');
+    expect(detectStorageProvider('local', 'b2', 'https://s3.us-west-004.backblazeb2.com')).toBe('local');
+    // B2's web UI shows the endpoint without a scheme.
+    expect(withScheme('s3.us-east-005.backblazeb2.com')).toBe('https://s3.us-east-005.backblazeb2.com');
+    expect(withScheme('http://127.0.0.1:4569')).toBe('http://127.0.0.1:4569');
   });
 });

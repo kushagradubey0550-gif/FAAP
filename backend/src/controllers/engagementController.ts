@@ -7,16 +7,18 @@ import { Like } from '../models/Like';
 import { Rating } from '../models/Rating';
 import { Series } from '../models/Series';
 import { User } from '../models/User';
+import { assertSeriesAllowedById } from '../services/matureContent';
 import { bumpDaily, markActive } from '../services/stats';
 import { AppError } from '../utils/AppError';
 import { ok } from '../utils/response';
 import { assertObjectId, parse } from '../utils/validate';
 
-async function visibleEpisode(id: string) {
-  const ep = await Episode.findOne({ _id: assertObjectId(id, 'Episode'), ...VISIBLE_EPISODE })
+async function visibleEpisode(req: Request) {
+  const ep = await Episode.findOne({ _id: assertObjectId(String(req.params.id), 'Episode'), ...VISIBLE_EPISODE })
     .select('_id seriesId likes ratingAvg ratingCount commentCount')
     .lean();
   if (!ep) throw AppError.notFound('Episode not found');
+  await assertSeriesAllowedById(req, ep.seriesId);
   return ep;
 }
 
@@ -43,7 +45,7 @@ export async function engagementFor(
 }
 
 export async function like(req: Request, res: Response) {
-  const ep = await visibleEpisode(String(req.params.id));
+  const ep = await visibleEpisode(req);
   const r = await Like.updateOne(
     { userId: req.user!.id, episodeId: ep._id },
     { $setOnInsert: { userId: req.user!.id, episodeId: ep._id } },
@@ -51,7 +53,11 @@ export async function like(req: Request, res: Response) {
   );
   let likes = ep.likes ?? 0;
   if (r.upsertedCount) {
-    const updated = await Episode.findByIdAndUpdate(ep._id, { $inc: { likes: 1 } }, { returnDocument: 'after', timestamps: false });
+    const updated = await Episode.findByIdAndUpdate(
+      ep._id,
+      { $inc: { likes: 1 } },
+      { returnDocument: 'after', timestamps: false },
+    );
     likes = updated?.likes ?? likes + 1;
     void bumpDaily('likes');
     void markActive(req.user!.id);
@@ -60,7 +66,7 @@ export async function like(req: Request, res: Response) {
 }
 
 export async function unlike(req: Request, res: Response) {
-  const ep = await visibleEpisode(String(req.params.id));
+  const ep = await visibleEpisode(req);
   const r = await Like.deleteOne({ userId: req.user!.id, episodeId: ep._id });
   let likes = ep.likes ?? 0;
   if (r.deletedCount) {
@@ -93,7 +99,7 @@ export async function refreshRatings(episodeId: Types.ObjectId, seriesId: Types.
 
 export async function rate(req: Request, res: Response) {
   const { value } = parse(z.object({ value: z.number().int().min(1).max(5) }), req.body);
-  const ep = await visibleEpisode(String(req.params.id));
+  const ep = await visibleEpisode(req);
   await Rating.updateOne(
     { userId: req.user!.id, episodeId: ep._id },
     { $set: { value, seriesId: ep.seriesId } },
@@ -105,7 +111,7 @@ export async function rate(req: Request, res: Response) {
 }
 
 export async function unrate(req: Request, res: Response) {
-  const ep = await visibleEpisode(String(req.params.id));
+  const ep = await visibleEpisode(req);
   await Rating.deleteOne({ userId: req.user!.id, episodeId: ep._id });
   const r = await refreshRatings(ep._id, ep.seriesId);
   return ok(res, { myRating: null, ratingAvg: Math.round(r.ratingAvg * 10) / 10, ratingCount: r.ratingCount });

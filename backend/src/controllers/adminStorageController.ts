@@ -10,7 +10,7 @@ import { mapLimit } from '../utils/concurrency';
 import { assertObjectId, parse } from '../utils/validate';
 import { ok } from '../utils/response';
 
-/** GET /admin/storage/usage: bytes used vs R2_BUDGET_GB, with warning levels (80% / 95%). */
+/** GET /admin/storage/usage: bytes used vs STORAGE_BUDGET_GB, with warning levels (80% / 95%). */
 export async function usage(_req: Request, res: Response) {
   return ok(res, await storageUsage());
 }
@@ -64,7 +64,8 @@ export async function adminConfig(_req: Request, res: Response) {
     directUploads: supportsDirectUploads(storage),
     /** Server-side PDF conversion (off in production: use the ingest CLI). */
     serverPdfProcessing: env.serverPdfProcessing,
-    budgetGb: env.R2_BUDGET_GB,
+    budgetGb: env.budgetGb,
+    storageProvider: env.storageProvider,
     uploadPartSizeMb: env.UPLOAD_PART_SIZE_MB,
   });
 }

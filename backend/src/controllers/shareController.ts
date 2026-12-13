@@ -55,7 +55,27 @@ function send(res: Response, status: number, html: string) {
 }
 
 const notFound = (res: Response) =>
-  send(res, 404, page({ title: 'Not found', description: "This link doesn't point to anything anymore.", image: null, appPath: 'home', pageUrl: '' }));
+  send(
+    res,
+    404,
+    page({
+      title: 'Not found',
+      description: "This link doesn't point to anything anymore.",
+      image: null,
+      appPath: 'home',
+      pageUrl: '',
+    }),
+  );
+
+/** Link previews never show a mature series' title, cover or text; the app checks age and settings. */
+const maturePage = (appPath: string, pageUrl: string) =>
+  page({
+    title: 'Mature content (18+)',
+    description: 'Open this link in the app. Adults can turn on "Show mature content" in Settings.',
+    image: null,
+    appPath,
+    pageUrl,
+  });
 
 export async function seriesPage(req: Request, res: Response) {
   const id = String(req.params.id);
@@ -63,6 +83,7 @@ export async function seriesPage(req: Request, res: Response) {
   const s = await Series.findOne({ _id: id, isPublished: true }).lean();
   if (!s) return notFound(res);
   const base = baseUrlOf(req);
+  if (s.isMature) return send(res, 200, maturePage(`series/${s._id}`, `${base}/s/series/${s._id}`));
   send(
     res,
     200,
@@ -84,6 +105,7 @@ export function episodePage(kind: 'read' | 'watch') {
     const s = e && (await Series.findOne({ _id: e.seriesId, isPublished: true }).lean());
     if (!e || !s) return notFound(res);
     const base = baseUrlOf(req);
+    if (s.isMature) return send(res, 200, maturePage(`${kind}/${e._id}`, `${base}/s/${kind}/${e._id}`));
     send(
       res,
       200,

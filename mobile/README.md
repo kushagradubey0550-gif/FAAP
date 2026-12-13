@@ -67,6 +67,13 @@ src/
 - **Forgot password:** email → 6-digit code from the email (in dev without SMTP it's printed in the backend log) → new password. This signs out other devices.
 - Tokens are kept in the OS keystore (`expo-secure-store`); an expired access token is refreshed automatically.
 
+## Age gate (mature series)
+
+- **Sign up** asks for the date of birth (DD / MM / YYYY); you must be 13 or older. It can't be changed later in the app (an admin can correct it).
+- **Settings → Content → Show mature content (18+)**, off by default. Guests are asked to sign in; accounts without a date of birth (made before the age gate) are asked for it once; under-18s see it disabled.
+- When it's on, mature series show up with **blurred covers** and an "18+ · Tap to show" veil everywhere (home, library, series page, history, inbox, downloads, up next). Tapping asks once per series; the choice is remembered on this phone and cleared on sign-out or when the setting is turned off.
+- The server does the real filtering: with the setting off, mature series never reach the phone (and continue/history/downloads hide the ones already stored).
+
 ## Library, favorites, history, settings
 
 - **Library:** title search (debounced), All / Comics / Videos, a filter panel (status, genre) with an active-filter count, sort Latest / Popular / A–Z, infinite scroll.
@@ -103,7 +110,7 @@ src/
 - App links: `fap://series/<id>`, `fap://read/<episodeId>`, `fap://watch/<episodeId>`, `fap://notifications`, `fap://home`.
 - In Expo Go, use the `exp://` form, e.g. `exp://127.0.0.1:8081/--/series/<id>`. To test on the emulator:
   `adb shell am start -a android.intent.action.VIEW -d "exp://127.0.0.1:8081/--/watch/<episodeId>"`.
-- Opening `https://` share links straight in the app (verified Android App Links) needs a real domain and a release build; that's planned for deployment.
+- Opening `https://` share links straight in the app (verified Android App Links) needs a domain of your own; until then the share page hands over through `fap://` (see [docs/DEPLOYMENT.md](../docs/DEPLOYMENT.md), "Links into the app").
 
 ## Streaks, badges and recommendations (Phase 4)
 
@@ -130,6 +137,8 @@ src/
 - A release build needs the **deployed https API**: set `EXPO_PUBLIC_API_URL` once per EAS environment with `eas env:create`. `app.config.ts` stops the build with that exact command if it's missing or not `https://…/api` (Android release builds block plain http).
 - The app icon, adaptive icon layers, favicon and the store graphics (512 px icon, 1024×500 feature graphic in `store/`) come from `node scripts/generate-icons.cjs`. Swap in designed PNGs of the same sizes any time.
 - Step-by-step release guide, listing text drafts and the Data safety answers: [`store/PLAY_STORE_CHECKLIST.md`](store/PLAY_STORE_CHECKLIST.md).
+
+Sharing the APK directly instead of (or before) the Play Store, and building against the deployed API: [docs/DEPLOYMENT.md](../docs/DEPLOYMENT.md), steps 8–9.
 
 ## Scripts
 

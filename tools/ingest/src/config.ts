@@ -1,13 +1,41 @@
 /**
- * CLI settings from tools/ingest/.env (loaded from the package folder, whatever the cwd).
+ * CLI settings from tools/ingest/.env, or tools/ingest/.env.<name> with `--env <name>` (e.g.
+ * `--env production` → .env.production). Loaded from the package folder, whatever the cwd.
  * Video compression settings live here (not in the API) because ffmpeg runs on this PC.
  */
 import dotenv from 'dotenv';
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
 
-dotenv.config({ path: path.resolve(__dirname, '../.env'), quiet: true });
+const PACKAGE_DIR = path.resolve(__dirname, '..');
+let loadedFile: string | undefined;
+
+/** Loads `.env` or `.env.<name>`. Call before config(); config() loads `.env` if nothing was loaded. */
+export function loadEnvFile(name?: string): string {
+  const file = path.join(PACKAGE_DIR, name ? `.env.${name}` : '.env');
+  if (name && !fs.existsSync(file)) {
+    throw new Error(
+      `${path.basename(file)} not found in tools/ingest. Copy .env.${name}.example to .env.${name} and fill it in.`,
+    );
+  }
+  dotenv.config({ path: file, quiet: true });
+  loadedFile = file;
+  return file;
+}
+
+/** Which env file the settings came from (for the "→ API …" line). */
+export const envFileName = () => (loadedFile ? path.basename(loadedFile) : '(environment)');
+
+/** Where videos go by default: `youtube` (only the id is stored) or `storage` (our S3 bucket; `r2` = old name). */
+export type VideoSource = 'r2' | 'youtube';
+export function parseVideoSource(v: string): VideoSource {
+  const s = v.trim().toLowerCase();
+  if (s === 'youtube') return 'youtube';
+  if (s === 'storage' || s === 'r2' || s === 'b2' || s === 's3') return 'r2';
+  throw new Error(`video source must be youtube or storage (got "${v}")`);
+}
 
 const int = (def: number) => z.coerce.number().int().positive().default(def);
 
@@ -34,6 +62,23 @@ const schema = z.object({
     .regex(/^\d+k$/)
     .default('96k'),
 
+  /**
+   * Default for videos that have no "youtubeId" and no "source" in their ep-NNN.json:
+   * `storage` = compress and upload to the bucket, `youtube` = you upload to YouTube yourself and put
+   * the id in ep-NNN.json (production default: B2's free downloads run out fast with video).
+   */
+  DEFAULT_VIDEO_SOURCE: z
+    .string()
+    .default('storage')
+    .transform((v, ctx) => {
+      try {
+        return parseVideoSource(v);
+      } catch (err) {
+        ctx.addIssue({ code: 'custom', message: (err as Error).message });
+        return z.NEVER;
+      }
+    }),
+
   PAGE_CONCURRENCY: int(4),
   UPLOAD_CONCURRENCY: int(2),
 
@@ -50,12 +95,13 @@ let cached: Config | undefined;
 /** Validates settings on first use (so `--help` works without a configured .env). */
 export function config(): Config {
   if (cached) return cached;
+  if (!loadedFile) loadEnvFile();
   const parsed = schema.safeParse(
     Object.fromEntries(Object.entries(process.env).filter(([, v]) => v !== undefined && v !== '')),
   );
   if (!parsed.success) {
     const lines = parsed.error.issues.map((i) => `  - ${i.path.join('.')}: ${i.message}`).join('\n');
-    throw new Error(`Invalid configuration (see tools/ingest/.env.example):\n${lines}`);
+    throw new Error(`Invalid configuration in ${envFileName()} (see tools/ingest/.env.example):\n${lines}`);
   }
   cached = {
     ...parsed.data,

@@ -40,7 +40,7 @@ npm install
 
 ## Storage: local S3 emulator and Cloudflare R2
 
-Direct uploads (ingest CLI, admin video upload) need `STORAGE_DRIVER=s3`. Production uses **Cloudflare R2** (10 GB free, no egress fees). Development uses a local emulator with the same API.
+Direct uploads (ingest CLI, admin video upload) need `STORAGE_DRIVER=s3`. Production uses **Backblaze B2** (10 GB free, no card; Cloudflare R2 works the same way). Development uses a local emulator with the same API.
 
 ### Development: local emulator
 ```bash
@@ -60,38 +60,31 @@ S3_PUBLIC_ENDPOINT=http://localhost:4569   # phone on Wi-Fi: http://<PC LAN IP>:
 ```
 Android emulator: `adb reverse tcp:4569 tcp:4569` (and 5000, 8081). The emulator store has no `ListParts`/`AbortMultipartUpload`; the ingest CLI doesn't need them.
 
-### Production: Cloudflare R2
-1. Cloudflare dashboard → **R2 Object Storage** → **Create bucket** (e.g. `fap`). Leave public access **off**: everything is served through presigned URLs.
-2. **R2 → Manage R2 API Tokens → Create API token** with **Object Read & Write** on that bucket. Use **Admin Read & Write** instead if you want `npm run storage:cors` to set CORS for you. Copy the Access Key ID, the Secret Access Key, and the S3 endpoint `https://<ACCOUNT_ID>.r2.cloudflarestorage.com`.
-3. `backend/.env`:
-   ```
-   STORAGE_DRIVER=s3
-   S3_ENDPOINT=https://<ACCOUNT_ID>.r2.cloudflarestorage.com
-   S3_REGION=auto
-   S3_BUCKET=fap
-   S3_ACCESS_KEY=…
-   S3_SECRET_KEY=…
-   S3_PUBLIC_ENDPOINT=          # leave empty
-   R2_BUDGET_GB=9
-   ```
-4. **CORS** (needed for admin-panel uploads straight to R2): either run `npm run storage:cors`, or in the dashboard go to the bucket → **Settings** → **CORS Policy** → **Add CORS policy** and paste:
-   ```json
-   [
-     {
-       "AllowedOrigins": ["http://localhost:5173", "https://<your-admin-domain>"],
-       "AllowedMethods": ["GET", "PUT", "HEAD"],
-       "AllowedHeaders": ["*"],
-       "ExposeHeaders": ["ETag"],
-       "MaxAgeSeconds": 3600
-     }
-   ]
-   ```
-   `ExposeHeaders: ETag` is required: browser multipart uploads read each part's ETag.
-5. Verify: `S3_TEST_ENDPOINT=… S3_TEST_BUCKET=… S3_TEST_ACCESS_KEY=… S3_TEST_SECRET_KEY=… npx jest tests/s3Driver.test.ts` runs the storage suite (presigned GET, **range requests**, deletes) against your real bucket.
+### Production: Backblaze B2 (or Cloudflare R2, or any S3-compatible store)
 
-**Range requests / video seeking** need no configuration: R2 presigned GET URLs honour `Range` headers. Video stream URLs live `VIDEO_SIGNED_URL_TTL_SECONDS` (4 h).
+The S3 driver is provider-neutral: endpoint, region, bucket, key and addressing style all come from env, and clients only get presigned GET, PUT and UploadPart URLs (no browser POST uploads). Step-by-step setup (bucket, application key, CORS): [docs/DEPLOYMENT.md](../docs/DEPLOYMENT.md), step 3.
 
-**Budget:** `GET /api/admin/storage/usage` sums the real stored size of every episode (pages, thumbnails, video) and series image against `R2_BUDGET_GB` (default 9 of the free 10 GB). It warns at 80% and 95%.
+| | Backblaze B2 (production, no card) | Cloudflare R2 (needs a card) |
+|---|---|---|
+| `S3_ENDPOINT` | `https://s3.<region>.backblazeb2.com` | `https://<ACCOUNT_ID>.r2.cloudflarestorage.com` |
+| `S3_REGION` | the `<region>` from the endpoint, e.g. `us-west-004` | `auto` |
+| `S3_BUCKET` | your private bucket | your bucket |
+| `S3_ACCESS_KEY` / `S3_SECRET_KEY` | application key **keyID** / **applicationKey** (bucket-scoped, Read and Write; the master key doesn't work with the S3 API) | API token Access Key ID / Secret |
+| `S3_FORCE_PATH_STYLE` | `true` (B2 accepts path-style and virtual-hosted; `false` switches to `<bucket>.s3.<region>.backblazeb2.com`) | `true` |
+| `S3_PUBLIC_ENDPOINT` | empty | empty |
+| `STORAGE_BUDGET_GB` | `9` (10 GB free) | `9` |
+
+`STORAGE_PROVIDER` (`b2`, `r2`, `s3`) is detected from `S3_ENDPOINT`; it only changes hints, e.g. `GET /api/admin/storage/usage` adds `freeEgressBytesPerMonth` for B2 (downloads are free up to 3× what you store per month), which `fap-ingest usage` turns into "comic reads / video views that fit".
+
+**S3-compatibility details handled in code:** the AWS SDK's default CRC32 checksums are off (`requestChecksumCalculation: 'WHEN_REQUIRED'`), and calls that must carry a checksum (`DeleteObjects`, `PutBucketCors`) send `Content-MD5` instead of `x-amz-checksum-crc32`, which B2 has rejected (`src/services/storage/contentMd5.ts`). Presigned PUT/UploadPart URLs carry no checksum parameters, so browsers and the CLI upload with a plain PUT.
+
+**CORS** (only for admin-panel video uploads straight to the bucket): `npm run storage:cors` applies `GET/PUT/HEAD` from `CORS_ORIGINS` with `ExposeHeaders: ETag` (browser multipart uploads read each part's ETag) through the S3 API. The API's own key usually may not change bucket settings; pass a temporary admin key for that one command with `STORAGE_ADMIN_KEY_ID` / `STORAGE_ADMIN_SECRET` (B2: a key for all buckets, Read and Write; R2: "Admin Read & Write").
+
+**Verify against the real bucket:** `S3_TEST_ENDPOINT=… S3_TEST_REGION=… S3_TEST_BUCKET=… S3_TEST_ACCESS_KEY=… S3_TEST_SECRET_KEY=… npx jest tests/s3Driver.test.ts` runs the storage suite (presigned GET, **range requests**, presigned PUT with the signed Content-Type, presigned multipart upload and abort, Content-MD5 deletes) against it.
+
+**Range requests / video seeking** need no configuration: presigned GET URLs (B2, R2, the emulator) honour `Range` headers. Video stream URLs live `VIDEO_SIGNED_URL_TTL_SECONDS` (4 h).
+
+**Budget:** `GET /api/admin/storage/usage` sums the real stored size of every episode (pages, thumbnails, video) and series image against `STORAGE_BUDGET_GB` (default 9 of the free 10 GB; the old name `R2_BUDGET_GB` still works). It warns at 80% and 95%.
 
 ## API (Phase 1)
 
@@ -207,6 +200,21 @@ Without `FCM_SERVICE_ACCOUNT_JSON`, nothing is pushed: the API logs `[push] not 
 **Page formatting** (the same in the app and on `/p/:key`): `#`, `##`, `###` headings; lines starting with `-` or `*` are list items; `**bold**`; web addresses and email addresses become links; an empty line starts a new paragraph. HTML is never interpreted. The default Terms and Privacy texts describe what this app actually collects, but they are a starting point, not legal advice.
 
 **Account deletion** removes: the user document (with sessions, push tokens, streak, badges, settings), progress, favorites, likes (episode counts go down), ratings (averages recomputed), reports they sent, and their comments. A top-level comment that other readers replied to becomes an empty "Comment deleted" placeholder without an author, so the replies keep their thread; it no longer counts in the episode's comment total, and open reports on it are closed. The user is also removed from other readers' block lists.
+
+### Age gate (mature series)
+
+| Method & path | Auth |
+|---|---|
+| `POST /api/auth/register` now requires `dateOfBirth: 'YYYY-MM-DD'`; under 13 → 400 | – |
+| `PATCH /api/me` `{dateOfBirth}`: only while it's empty (accounts made before the age gate); a different value later → 409. `{settings: {showMature}}`: turning it on needs a date of birth (400) and age 18+ (403); admins are exempt. `GET /api/me` adds `dateOfBirth`, `isAdult`, `canSeeMature` | user |
+| `PATCH /api/admin/users/:id/date-of-birth` `{dateOfBirth: 'YYYY-MM-DD' \| null}`: correct or clear a reader's date of birth. `GET /api/admin/users` adds `dateOfBirth`, `age`, `showMature` | admin |
+| `isMature` on `POST/PATCH /api/admin/series` and on every series in responses | admin |
+
+A series with `isMature: true` (and its episodes) is only visible to admins, the ingest key, and signed-in readers aged 18+ who turned on `settings.showMature` (`src/services/matureContent.ts`, checked once per request). Everyone else doesn't get it from home, search, genres, recommendations, favorites, continue/history or the inbox, and gets **403 `{details: {code: 'MATURE_CONTENT'}}`** from the series, episode, comment, like and rating endpoints. Push notifications about a mature series only go to readers who may see it. Share pages show "Mature content (18+)" without the title or cover. Ages are computed in UTC from the date of birth.
+
+### Production
+
+See [docs/DEPLOYMENT.md](../docs/DEPLOYMENT.md) (Render + Atlas + R2). Create the production admin from your PC with `MONGO_URI=<atlas uri> SEED_ADMIN_EMAIL=… SEED_ADMIN_PASSWORD=… npm run seed -- --admin-only`: no sample series, and it refuses the default or a short password.
 
 **Crash reporting (Sentry, free Developer plan, optional):**
 

@@ -24,6 +24,7 @@ export interface SeriesDto {
   title: string;
   coverUrl: string | null;
   storageBytes: number;
+  isMature?: boolean;
 }
 
 export interface EpisodeDto {
@@ -51,6 +52,10 @@ export interface UsageDto {
   usedBytes: number;
   budgetBytes: number;
   budgetGb: number;
+  /** b2 | r2 | s3 | local (older servers don't send it). */
+  provider?: string;
+  /** Backblaze B2: free downloads per month (3× stored); null elsewhere. */
+  freeEgressBytesPerMonth?: number | null;
   percent: number;
   level: 'ok' | 'warning' | 'critical';
   thresholds: { warningPercent: number; criticalPercent: number };
@@ -118,6 +123,8 @@ export const api = {
     }
   },
   createSeries: (input: Record<string, unknown>) => request<SeriesDto>('POST', '/admin/series', input),
+  updateSeries: (id: string, patch: Record<string, unknown>) =>
+    request<SeriesDto>('PATCH', `/admin/series/${encodeURIComponent(id)}`, patch),
   async uploadCover(seriesId: string, file: string): Promise<SeriesDto> {
     const form = new FormData();
     const ext = path.extname(file).toLowerCase();

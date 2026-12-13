@@ -1,6 +1,14 @@
-import { Image } from 'expo-image';
 import { useCallback, useMemo, useState } from 'react';
-import { FlatList, Pressable, RefreshControl, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import {
+  FlatList,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  Text,
+  useWindowDimensions,
+  View,
+} from 'react-native';
 import { useHome } from '../api/queries';
 import type { HomeEpisode, Series } from '../api/types';
 import { SeriesCard, SeriesCardSkeleton } from '../components/SeriesCard';
@@ -11,6 +19,8 @@ import { continueList, progressFraction, useProgress, type ProgressEntry } from 
 import { font, makeStyles, radius, spacing, useColors } from '../theme';
 import { formatDuration } from '../utils/format';
 import { storedImage } from '../utils/imageSource';
+import { confirmMature, CoverImage } from '../components/MatureCover';
+import { useCanSeeMature } from '../store/auth';
 
 const SERIES_CARD = 120;
 const VIDEO_CARD = 220;
@@ -22,7 +32,8 @@ export function HomeScreen({ navigation }: TabScreenProps<'Home'>) {
   const { width } = useWindowDimensions();
   const home = useHome();
   const entries = useProgress((s) => s.entries);
-  const continuing = useMemo(() => continueList(entries), [entries]);
+  const canSeeMature = useCanSeeMature();
+  const continuing = useMemo(() => continueList(entries, 12, canSeeMature), [entries, canSeeMature]);
 
   const [refreshing, setRefreshing] = useState(false);
   const onRefresh = useCallback(async () => {
@@ -59,7 +70,12 @@ export function HomeScreen({ navigation }: TabScreenProps<'Home'>) {
       style={styles.container}
       contentContainerStyle={styles.content}
       refreshControl={
-        <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.accent} colors={[colors.accent]} />
+        <RefreshControl
+          refreshing={refreshing}
+          onRefresh={onRefresh}
+          tintColor={colors.accent}
+          colors={[colors.accent]}
+        />
       }
     >
       {!d ? (
@@ -103,7 +119,11 @@ export function HomeScreen({ navigation }: TabScreenProps<'Home'>) {
                 data={d.latestVideos}
                 keyExtractor={(e) => e.id}
                 renderItem={(e) => (
-                  <VideoEpisodeCard episode={e} progress={progressFraction(entries[e.id])} onPress={() => openEpisode(e)} />
+                  <VideoEpisodeCard
+                    episode={e}
+                    progress={progressFraction(entries[e.id])}
+                    onPress={() => openEpisode(e)}
+                  />
                 )}
               />
             </Row>
@@ -138,7 +158,11 @@ function Row({ title, children }: { title: string; children: React.ReactNode }) 
   );
 }
 
-function HList<T>(props: { data: T[]; keyExtractor: (item: T) => string; renderItem: (item: T) => React.ReactElement }) {
+function HList<T>(props: {
+  data: T[];
+  keyExtractor: (item: T) => string;
+  renderItem: (item: T) => React.ReactElement;
+}) {
   const styles = useStyles();
   return (
     <FlatList
@@ -175,10 +199,20 @@ function Featured({ series, width, onPress }: { series: Series[]; width: number;
       decelerationRate="fast"
       contentContainerStyle={styles.hlist}
       renderItem={({ item }) => (
-        <Pressable onPress={() => onPress(item)} style={({ pressed }) => pressed && { opacity: 0.9 }}>
+        <Pressable
+          onPress={() => confirmMature(item, () => onPress(item))}
+          style={({ pressed }) => pressed && { opacity: 0.9 }}
+        >
           <View style={[styles.banner, { width: cardWidth, height: cardWidth * 0.5 }]}>
             {(item.bannerUrl ?? item.coverUrl) && (
-              <Image source={storedImage(item.bannerUrl ?? item.coverUrl)} style={StyleSheet.absoluteFill} contentFit="cover" transition={200} />
+              <CoverImage
+                source={storedImage(item.bannerUrl ?? item.coverUrl)}
+                style={StyleSheet.absoluteFill}
+                contentFit="cover"
+                transition={200}
+                seriesId={item.id}
+                isMature={item.isMature}
+              />
             )}
             <View style={styles.bannerShade} />
             <View style={styles.bannerText}>
@@ -219,13 +253,18 @@ function ContinueCard({ entry, onPress }: { entry: ProgressEntry; onPress: () =>
       ? `Page ${(entry.lastPage ?? 0) + 1} of ${entry.totalPages}`
       : 'Comic';
   return (
-    <Pressable onPress={onPress} style={({ pressed }) => [{ width: VIDEO_CARD * 0.8 }, pressed && { opacity: 0.85 }]}>
+    <Pressable
+      onPress={() => confirmMature({ id: entry.seriesId, isMature: entry.seriesIsMature }, onPress)}
+      style={({ pressed }) => [{ width: VIDEO_CARD * 0.8 }, pressed && { opacity: 0.85 }]}
+    >
       <View style={[styles.thumb, { height: VIDEO_CARD * 0.8 * 0.5625 }]}>
         {entry.thumbnailUrl && (
-          <Image
+          <CoverImage
             source={storedImage(entry.thumbnailUrl)}
             style={StyleSheet.absoluteFill}
             contentFit="cover"
+            seriesId={entry.seriesId}
+            isMature={entry.seriesIsMature}
           />
         )}
         <View style={styles.kindBadge}>
@@ -246,14 +285,19 @@ function ContinueCard({ entry, onPress }: { entry: ProgressEntry; onPress: () =>
 function ComicEpisodeCard({ episode, onPress }: { episode: HomeEpisode; onPress: () => void }) {
   const styles = useStyles();
   return (
-    <Pressable onPress={onPress} style={({ pressed }) => [{ width: COMIC_CARD }, pressed && { opacity: 0.85 }]}>
+    <Pressable
+      onPress={() => confirmMature(episode.series, onPress)}
+      style={({ pressed }) => [{ width: COMIC_CARD }, pressed && { opacity: 0.85 }]}
+    >
       <View style={[styles.thumb, { height: COMIC_CARD * 1.33 }]}>
         {(episode.thumbnailUrl ?? episode.series.coverUrl) && (
-          <Image
+          <CoverImage
             source={storedImage(episode.thumbnailUrl ?? episode.series.coverUrl)}
             style={StyleSheet.absoluteFill}
             contentFit="cover"
             transition={200}
+            seriesId={episode.series.id}
+            isMature={episode.series.isMature}
           />
         )}
       </View>
@@ -272,14 +316,19 @@ function VideoEpisodeCard(props: { episode: HomeEpisode; progress: number; onPre
   const { episode } = props;
   const duration = episode.video?.durationSec;
   return (
-    <Pressable onPress={props.onPress} style={({ pressed }) => [{ width: VIDEO_CARD }, pressed && { opacity: 0.85 }]}>
+    <Pressable
+      onPress={() => confirmMature(episode.series, props.onPress)}
+      style={({ pressed }) => [{ width: VIDEO_CARD }, pressed && { opacity: 0.85 }]}
+    >
       <View style={[styles.thumb, { height: VIDEO_CARD * 0.5625 }]}>
         {(episode.thumbnailUrl ?? episode.series.coverUrl) && (
-          <Image
+          <CoverImage
             source={storedImage(episode.thumbnailUrl ?? episode.series.coverUrl)}
             style={StyleSheet.absoluteFill}
             contentFit="cover"
             transition={200}
+            seriesId={episode.series.id}
+            isMature={episode.series.isMature}
           />
         )}
         {duration ? (
@@ -323,40 +372,52 @@ function HomeSkeleton({ width }: { width: number }) {
 
 const useStyles = makeStyles((colors) =>
   StyleSheet.create({
-  container: { flex: 1, backgroundColor: colors.bg },
-  content: { paddingVertical: spacing.lg, gap: spacing.xl, flexGrow: 1 },
-  row: { gap: spacing.md },
-  rowTitle: { color: colors.text, fontSize: font.lg, fontWeight: '700', paddingHorizontal: spacing.lg },
-  hlist: { paddingHorizontal: spacing.lg, gap: spacing.md },
-  banner: { borderRadius: radius.lg, overflow: 'hidden', backgroundColor: colors.surfaceAlt, justifyContent: 'flex-end' },
-  bannerShade: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(0,0,0,0.25)' },
-  bannerText: { padding: spacing.lg, gap: 2 },
-  bannerTitle: { color: '#fff', fontSize: font.xl, fontWeight: '800' },
-  bannerMeta: { color: 'rgba(255,255,255,0.8)', fontSize: font.sm, fontWeight: '600' },
-  thumb: { borderRadius: radius.md, overflow: 'hidden', backgroundColor: colors.surfaceAlt },
-  cardTitle: { color: colors.text, fontSize: font.md, fontWeight: '600', marginTop: spacing.sm },
-  cardMeta: { color: colors.textMuted, fontSize: font.xs, marginTop: 2 },
-  durationBadge: {
-    position: 'absolute',
-    right: spacing.sm,
-    bottom: spacing.sm,
-    backgroundColor: colors.overlay,
-    borderRadius: radius.sm,
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-  },
-  durationText: { color: '#fff', fontSize: font.xs, fontWeight: '700' },
-  kindBadge: {
-    position: 'absolute',
-    left: spacing.sm,
-    top: spacing.sm,
-    backgroundColor: colors.overlay,
-    borderRadius: radius.sm,
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-  },
-  kindBadgeText: { color: '#fff', fontSize: 10, fontWeight: '800', letterSpacing: 0.5 },
-  progressTrack: { position: 'absolute', left: 0, right: 0, bottom: 0, height: 3, backgroundColor: 'rgba(255,255,255,0.25)' },
-  progressFill: { height: 3, backgroundColor: colors.accent },
+    container: { flex: 1, backgroundColor: colors.bg },
+    content: { paddingVertical: spacing.lg, gap: spacing.xl, flexGrow: 1 },
+    row: { gap: spacing.md },
+    rowTitle: { color: colors.text, fontSize: font.lg, fontWeight: '700', paddingHorizontal: spacing.lg },
+    hlist: { paddingHorizontal: spacing.lg, gap: spacing.md },
+    banner: {
+      borderRadius: radius.lg,
+      overflow: 'hidden',
+      backgroundColor: colors.surfaceAlt,
+      justifyContent: 'flex-end',
+    },
+    bannerShade: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(0,0,0,0.25)' },
+    bannerText: { padding: spacing.lg, gap: 2 },
+    bannerTitle: { color: '#fff', fontSize: font.xl, fontWeight: '800' },
+    bannerMeta: { color: 'rgba(255,255,255,0.8)', fontSize: font.sm, fontWeight: '600' },
+    thumb: { borderRadius: radius.md, overflow: 'hidden', backgroundColor: colors.surfaceAlt },
+    cardTitle: { color: colors.text, fontSize: font.md, fontWeight: '600', marginTop: spacing.sm },
+    cardMeta: { color: colors.textMuted, fontSize: font.xs, marginTop: 2 },
+    durationBadge: {
+      position: 'absolute',
+      right: spacing.sm,
+      bottom: spacing.sm,
+      backgroundColor: colors.overlay,
+      borderRadius: radius.sm,
+      paddingHorizontal: 6,
+      paddingVertical: 2,
+    },
+    durationText: { color: '#fff', fontSize: font.xs, fontWeight: '700' },
+    kindBadge: {
+      position: 'absolute',
+      left: spacing.sm,
+      top: spacing.sm,
+      backgroundColor: colors.overlay,
+      borderRadius: radius.sm,
+      paddingHorizontal: 6,
+      paddingVertical: 2,
+    },
+    kindBadgeText: { color: '#fff', fontSize: 10, fontWeight: '800', letterSpacing: 0.5 },
+    progressTrack: {
+      position: 'absolute',
+      left: 0,
+      right: 0,
+      bottom: 0,
+      height: 3,
+      backgroundColor: 'rgba(255,255,255,0.25)',
+    },
+    progressFill: { height: 3, backgroundColor: colors.accent },
   }),
 );

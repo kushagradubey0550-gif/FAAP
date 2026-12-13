@@ -37,3 +37,11 @@ cd mobile && npm install && npx expo start
 With Docker instead: `docker compose up -d mongo redis` starts the databases, and `docker compose --profile full up -d` also runs the API in a container (that image includes poppler).
 
 Content ingest (comics and videos from your PC): see [tools/ingest/README.md](tools/ingest/README.md). Install the tools with `winget install Gyan.FFmpeg` (ffmpeg) alongside Poppler.
+
+## Running on a USB-connected Android phone
+
+[RUN_ON_PHONE.md](RUN_ON_PHONE.md): start commands, `npm run phone` (adb reverse for every port + Metro + Expo Go), adding content, common errors.
+
+## Deploying (free tiers)
+
+[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md): the API and admin panel on Render (Blueprint in [render.yaml](render.yaml)), MongoDB Atlas M0, Cloudflare R2, a cron-job.org pinger, the ingest CLI against production, `fap://` deep links without a domain, and sharing the Android APK as an alternative to the Play Store.

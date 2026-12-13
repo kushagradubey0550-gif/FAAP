@@ -1,6 +1,5 @@
 import { useIsFocused } from '@react-navigation/native';
 import { useEvent, useEventListener } from 'expo';
-import { Image } from 'expo-image';
 import { useKeepAwake } from 'expo-keep-awake';
 import { StatusBar } from 'expo-status-bar';
 import { useVideoPlayer, VideoView } from 'expo-video';
@@ -32,6 +31,7 @@ import { colors, font, radius, spacing } from '../theme';
 import { formatDuration } from '../utils/format';
 import { withDownload } from '../utils/offline';
 import { storedImage } from '../utils/imageSource';
+import { CoverImage } from '../components/MatureCover';
 
 // The library's typings use React.VFC (gone in React 19 types); restore props + ref typing.
 const YoutubePlayer = YoutubeIframe as unknown as React.ComponentType<
@@ -96,9 +96,7 @@ export function VideoScreen({ route, navigation }: ScreenProps<'Video'>) {
     [episode],
   );
 
-  const playerBox: ViewStyle = landscape
-    ? { width, height }
-    : { width, height: Math.round((width * 9) / 16) };
+  const playerBox: ViewStyle = landscape ? { width, height } : { width, height: Math.round((width * 9) / 16) };
 
   const backButton = (
     <Pressable onPress={goBack} hitSlop={12} style={[styles.back, { top: (landscape ? 0 : insets.top) + spacing.sm }]}>
@@ -118,7 +116,11 @@ export function VideoScreen({ route, navigation }: ScreenProps<'Video'>) {
 
   let player: React.ReactNode;
   if (!ep || resumeAt === null) {
-    player = <Centered><ActivityIndicator color={colors.accent} size="large" /></Centered>;
+    player = (
+      <Centered>
+        <ActivityIndicator color={colors.accent} size="large" />
+      </Centered>
+    );
   } else if (ep.playback?.source === 'r2') {
     player = (
       <R2Player
@@ -170,10 +172,15 @@ export function VideoScreen({ route, navigation }: ScreenProps<'Video'>) {
       {backButton}
 
       {!landscape && ep && (
-        <ScrollView style={styles.info} contentContainerStyle={{ padding: spacing.lg, gap: spacing.sm, paddingBottom: insets.bottom + spacing.xl }}>
+        <ScrollView
+          style={styles.info}
+          contentContainerStyle={{ padding: spacing.lg, gap: spacing.sm, paddingBottom: insets.bottom + spacing.xl }}
+        >
           <Text style={styles.epNumber}>Episode {ep.number}</Text>
           <Text style={styles.title}>{ep.title}</Text>
-          <Pressable onPress={() => navigation.navigate('SeriesDetails', { seriesId: ep.series.id, title: ep.series.title })}>
+          <Pressable
+            onPress={() => navigation.navigate('SeriesDetails', { seriesId: ep.series.id, title: ep.series.title })}
+          >
             <Text style={styles.series}>{ep.series.title} ›</Text>
           </Pressable>
           <Text style={styles.meta}>
@@ -192,7 +199,12 @@ export function VideoScreen({ route, navigation }: ScreenProps<'Video'>) {
           )}
           <View style={styles.navRow}>
             <NavButton label="‹ Previous" disabled={!ep.prevEpisodeId} onPress={() => goToEpisode(ep.prevEpisodeId!)} />
-            <NavButton label="Next ›" primary disabled={!ep.nextEpisodeId} onPress={() => goToEpisode(ep.nextEpisodeId!)} />
+            <NavButton
+              label="Next ›"
+              primary
+              disabled={!ep.nextEpisodeId}
+              onPress={() => goToEpisode(ep.nextEpisodeId!)}
+            />
           </View>
           {ended && !ep.nextEpisodeId && <Text style={styles.meta}>You&apos;re all caught up on this series.</Text>}
         </ScrollView>
@@ -424,14 +436,23 @@ function UpNext(props: { nextEpisodeId: string; countdown: boolean; onPlay: () =
       <Text style={styles.upNextLabel}>{countdown ? `Up next in ${left}` : 'Up next'}</Text>
       <View style={styles.upNextRow}>
         <View style={styles.upNextThumb}>
-          {n?.thumbnailUrl && <Image source={storedImage(n.thumbnailUrl)} style={StyleSheet.absoluteFill} contentFit="cover" />}
+          {n?.thumbnailUrl && (
+            <CoverImage
+              source={storedImage(n.thumbnailUrl)}
+              style={StyleSheet.absoluteFill}
+              contentFit="cover"
+              seriesId={n.series.id}
+              isMature={n.series.isMature}
+              compact
+            />
+          )}
         </View>
         <Text style={styles.upNextTitle} numberOfLines={2}>
           {n ? `Ep ${n.number} · ${n.title}` : 'Next episode'}
         </Text>
       </View>
       <View style={styles.upNextButtons}>
-        <NavButton label={countdown ? "Cancel" : "Close"} onPress={onCancel} />
+        <NavButton label={countdown ? 'Cancel' : 'Close'} onPress={onCancel} />
         <NavButton label="Play now" primary onPress={onPlay} />
       </View>
     </View>
@@ -482,7 +503,13 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   backText: { color: '#fff', fontSize: 28, lineHeight: 30, marginTop: -2 },
-  centered: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center', gap: spacing.md, padding: spacing.lg },
+  centered: {
+    ...StyleSheet.absoluteFill,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: spacing.md,
+    padding: spacing.lg,
+  },
   spinner: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center' },
   messageText: { color: colors.text, fontSize: font.md, textAlign: 'center' },
   info: { flex: 1 },
@@ -513,7 +540,13 @@ const styles = StyleSheet.create({
   },
   upNextLabel: { color: colors.textMuted, fontSize: font.sm, fontWeight: '700' },
   upNextRow: { flexDirection: 'row', gap: spacing.md, alignItems: 'center' },
-  upNextThumb: { width: 112, height: 63, borderRadius: radius.sm, overflow: 'hidden', backgroundColor: colors.surfaceAlt },
+  upNextThumb: {
+    width: 112,
+    height: 63,
+    borderRadius: radius.sm,
+    overflow: 'hidden',
+    backgroundColor: colors.surfaceAlt,
+  },
   upNextTitle: { flex: 1, color: colors.text, fontSize: font.md, fontWeight: '700' },
   upNextButtons: { flexDirection: 'row', gap: spacing.md },
 });

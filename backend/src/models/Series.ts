@@ -18,6 +18,8 @@ export interface ISeries {
   readingDirection: ReadingDirection;
   isFeatured: boolean;
   isPublished: boolean;
+  /** 18+ series: hidden from guests, under-18s and readers without "Show mature content" (services/matureContent.ts). */
+  isMature: boolean;
   /** Number of *published* episodes (comics + videos), kept in sync by services/series.ts. */
   episodeCount: number;
   /** True when at least one published comic / video episode exists (maintained, not set by hand). */
@@ -47,6 +49,7 @@ const seriesSchema = new Schema<ISeries>(
     readingDirection: { type: String, enum: READING_DIRECTIONS, default: 'ltr' },
     isFeatured: { type: Boolean, default: false },
     isPublished: { type: Boolean, default: false },
+    isMature: { type: Boolean, default: false, index: true },
     episodeCount: { type: Number, default: 0 },
     hasComics: { type: Boolean, default: false },
     hasVideos: { type: Boolean, default: false },

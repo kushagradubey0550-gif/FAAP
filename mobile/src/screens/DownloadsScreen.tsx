@@ -1,5 +1,4 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
-import { Image } from 'expo-image';
 import { useLayoutEffect, useMemo } from 'react';
 import { Alert, Pressable, SectionList, StyleSheet, Text, View } from 'react-native';
 import { EmptyState } from '../components/StateViews';
@@ -8,6 +7,8 @@ import { cancelDownload, downloadEpisode, removeAllDownloads, removeDownload } f
 import { totalDownloadedBytes, useDownloads, type DownloadItem } from '../store/downloads';
 import { font, makeStyles, radius, spacing, useColors } from '../theme';
 import { formatBytes, formatDuration } from '../utils/format';
+import { confirmMature, CoverImage } from '../components/MatureCover';
+import { useCanSeeMature } from '../store/auth';
 
 /** Everything saved for offline reading/watching, grouped by series. */
 export function DownloadsScreen({ navigation }: ScreenProps<'Downloads'>) {
@@ -15,19 +16,24 @@ export function DownloadsScreen({ navigation }: ScreenProps<'Downloads'>) {
   const c = useColors();
   const items = useDownloads((s) => s.items);
   const total = totalDownloadedBytes(items);
+  const canSeeMature = useCanSeeMature();
 
   const sections = useMemo(() => {
     const bySeries = new Map<string, { title: string; data: DownloadItem[] }>();
     for (const item of Object.values(items)) {
+      // Mature downloads stay on the phone but are only listed while the account may see them.
+      if (item.snapshot.series.isMature && !canSeeMature) continue;
       const key = item.snapshot.series.id;
       if (!bySeries.has(key)) bySeries.set(key, { title: item.snapshot.series.title, data: [] });
       bySeries.get(key)!.data.push(item);
     }
     for (const s of bySeries.values()) {
-      s.data.sort((a, b) => a.snapshot.contentType.localeCompare(b.snapshot.contentType) || a.snapshot.number - b.snapshot.number);
+      s.data.sort(
+        (a, b) => a.snapshot.contentType.localeCompare(b.snapshot.contentType) || a.snapshot.number - b.snapshot.number,
+      );
     }
     return [...bySeries.values()].sort((a, b) => a.title.localeCompare(b.title));
-  }, [items]);
+  }, [items, canSeeMature]);
 
   useLayoutEffect(() => {
     navigation.setOptions({
@@ -84,8 +90,8 @@ export function DownloadsScreen({ navigation }: ScreenProps<'Downloads'>) {
       ListHeaderComponent={
         sections.length ? (
           <Text style={styles.summary}>
-            {Object.keys(items).length} episode{Object.keys(items).length === 1 ? '' : 's'} · {formatBytes(total)} on this
-            device. Downloads open without a connection.
+            {Object.keys(items).length} episode{Object.keys(items).length === 1 ? '' : 's'} · {formatBytes(total)} on
+            this device. Downloads open without a connection.
           </Text>
         ) : undefined
       }
@@ -109,13 +115,27 @@ export function DownloadsScreen({ navigation }: ScreenProps<'Downloads'>) {
                 ? 'Waiting…'
                 : `Downloading… ${Math.round(item.progress * 100)}%`;
         return (
-          <Pressable onPress={() => open(item)} style={({ pressed }) => [styles.row, pressed && { backgroundColor: c.surfaceAlt }]}>
+          <Pressable
+            onPress={() => confirmMature(s.series, () => open(item))}
+            style={({ pressed }) => [styles.row, pressed && { backgroundColor: c.surfaceAlt }]}
+          >
             <View style={styles.thumb}>
-              {item.thumbnailUri ? <Image source={item.thumbnailUri} style={StyleSheet.absoluteFill} contentFit="cover" /> : null}
+              {item.thumbnailUri ? (
+                <CoverImage
+                  source={item.thumbnailUri}
+                  style={StyleSheet.absoluteFill}
+                  contentFit="cover"
+                  seriesId={s.series.id}
+                  isMature={s.series.isMature}
+                  compact
+                />
+              ) : null}
               {isVideo && <Ionicons name="play" size={16} color="#fff" style={styles.play} />}
             </View>
             <View style={styles.flex}>
-              <Text style={styles.ep}>{isVideo ? 'Video' : 'Episode'} {s.number}</Text>
+              <Text style={styles.ep}>
+                {isVideo ? 'Video' : 'Episode'} {s.number}
+              </Text>
               <Text style={styles.title} numberOfLines={1}>
                 {s.title}
               </Text>
@@ -128,7 +148,11 @@ export function DownloadsScreen({ navigation }: ScreenProps<'Downloads'>) {
                 </View>
               )}
             </View>
-            <Pressable onPress={() => menu(item)} hitSlop={10} accessibilityLabel={item.status === 'done' ? 'Remove download' : 'Cancel'}>
+            <Pressable
+              onPress={() => menu(item)}
+              hitSlop={10}
+              accessibilityLabel={item.status === 'done' ? 'Remove download' : 'Cancel'}
+            >
               <Ionicons
                 name={item.status === 'done' ? 'trash-outline' : item.status === 'failed' ? 'refresh' : 'close'}
                 size={20}

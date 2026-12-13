@@ -5,6 +5,7 @@
  * - First published episode of a public series → "new series" for everyone (settings.notifications.newSeries)
  * - Any later episode → "new episode" for readers who favorite the series (settings.notifications.newEpisodes)
  * - Admin broadcast → everyone with push enabled
+ * - About a mature (18+) series → only adults who turned on "Show mature content" (push and inbox)
  */
 import { Types } from 'mongoose';
 import { Episode } from '../models/Episode';
@@ -13,6 +14,7 @@ import { Notification, type INotification, type NotificationDoc } from '../model
 import { Series } from '../models/Series';
 import { User } from '../models/User';
 import { sendPush, type PushMessage } from './push';
+import { matureAudienceFilter } from './matureContent';
 
 // ── Background work (publishing must not wait for push delivery) ─────
 const inflight = new Set<Promise<unknown>>();
@@ -97,7 +99,12 @@ export async function announceEpisode(episodeId: Types.ObjectId | string): Promi
     contentType: episode.contentType,
   });
   const fans = await Favorite.find({ seriesId: series._id }).distinct('userId');
-  if (fans.length) await deliver(n, { _id: { $in: fans }, 'settings.notifications.newEpisodes': { $ne: false } });
+  if (fans.length)
+    await deliver(n, {
+      _id: { $in: fans },
+      'settings.notifications.newEpisodes': { $ne: false },
+      ...(series.isMature ? matureAudienceFilter() : {}),
+    });
   return n;
 }
 
@@ -123,7 +130,10 @@ export async function announceSeries(seriesId: Types.ObjectId | string): Promise
     body: series.description ? series.description.slice(0, 140) : 'Start reading now.',
     seriesId: series._id,
   });
-  await deliver(n, { 'settings.notifications.newSeries': { $ne: false } });
+  await deliver(n, {
+    'settings.notifications.newSeries': { $ne: false },
+    ...(series.isMature ? matureAudienceFilter() : {}),
+  });
   return n;
 }
 
@@ -152,6 +162,7 @@ export async function broadcast(input: {
     contentType,
     createdBy: input.createdBy && Types.ObjectId.isValid(input.createdBy) ? input.createdBy : undefined,
   });
-  runInBackground(() => deliver(n, {}));
+  const mature = seriesId ? !!(await Series.exists({ _id: seriesId, isMature: true })) : false;
+  runInBackground(() => deliver(n, mature ? matureAudienceFilter() : {}));
   return n;
 }

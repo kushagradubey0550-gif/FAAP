@@ -36,6 +36,12 @@
       ]
     ],
     "scheme": "fap",
-    "backgroundColor": "#0d0f14"
+    "backgroundColor": "#0d0f14",
+    "extra": {
+      "eas": {
+        "projectId": "f890b9d5-d221-441d-b0d4-219f9723a134"
+      }
+    },
+    "owner": "kush0604"
   }
 }

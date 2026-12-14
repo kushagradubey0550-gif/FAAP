@@ -1,5 +1,8 @@
 node_modules
-dist
-storage
-coverage
+/dist
+# local storage DATA only (never src/services/storage)
+/storage
+/coverage
+/.s3rver
 .env
+.env.*

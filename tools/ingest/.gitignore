@@ -1,6 +1,6 @@
 node_modules
-dist
+/dist
 .env
 .ingest-state.json
 .ingest-state.json.tmp
-sample-content
+/sample-content/

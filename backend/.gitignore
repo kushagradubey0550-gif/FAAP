@@ -1,6 +1,8 @@
 node_modules
-dist
-storage
+/dist
+# Local file-storage DATA (STORAGE_DRIVER=local) — anchored so it never matches src/services/storage
+/storage/
 .env
-coverage
-.s3rver
+/coverage
+# Local S3 emulator data
+/.s3rver/

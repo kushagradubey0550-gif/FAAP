@@ -145,16 +145,14 @@ If you change an address later, update `PUBLIC_BASE_URL`, `CORS_ORIGINS`, `VITE_
 
 ### Create the admin account
 
-The production database starts empty. Create the admin from your PC (nothing heavy, it only writes one user). The inline values override `backend/.env` for this one command:
+The production database starts empty. Create the admin from your PC (nothing heavy, it only writes one user). `backend/.env`'s `MONGO_URI` must be the **same Atlas string as Render's**, including the `/fap` database name. Run it in a normal terminal (VS Code's terminal or PowerShell; plain Git Bash/mintty has no TTY):
 
 ```bash
 cd backend
-MONGO_URI='mongodb+srv://fap:<PASSWORD>@cluster0.xxxxx.mongodb.net/fap?retryWrites=true&w=majority' \
-SEED_ADMIN_EMAIL='you@example.com' SEED_ADMIN_PASSWORD='<a long password, 12+ characters>' \
 npm run seed -- --admin-only
 ```
 
-`--admin-only` skips the sample series and refuses the default or a short password. Sign in at the admin panel with that email and password. Run it again any time to reset the admin password.
+It prints `Target database: <host>/<db>` (no credentials), then asks for the admin email and the password (hidden, typed twice). Press Ctrl+C if the target isn't your production cluster and database. Nothing lands in shell history, and the password is never printed. `--admin-only` skips the sample series, refuses a short password or the dev default, and ignores the `admin@fap.local` / `admin12345` defaults copied from `.env.example`. Sign in at the admin panel with that email and password. Run it again any time to reset the admin password.
 
 Then in the admin panel: **Pages** → fill in Contact (the feedback email), and read the Privacy Policy and Terms and adjust them to you.
 

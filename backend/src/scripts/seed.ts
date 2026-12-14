@@ -27,11 +27,101 @@ import { storage } from '../services/storage';
 import { recomputeSeriesBytes } from '../services/usage';
 import { runMigrations } from '../jobs/migrations';
 
+const DEFAULT_ADMIN_EMAIL = 'admin@fap.local';
 const DEFAULT_ADMIN_PASSWORD = 'admin12345';
-const ADMIN_EMAIL = (process.env.SEED_ADMIN_EMAIL ?? 'admin@fap.local').toLowerCase();
-const ADMIN_PASSWORD = process.env.SEED_ADMIN_PASSWORD ?? DEFAULT_ADMIN_PASSWORD;
 /** `npm run seed -- --admin-only`: only create/reset the admin (production), no sample series. */
 const ADMIN_ONLY = process.argv.includes('--admin-only');
+
+/** Keystrokes typed (or pasted) after an Enter, kept for the next question. */
+let typeahead = '';
+
+/** Reads one line from the terminal. `hidden` echoes nothing (for passwords). */
+function ask(question: string, hidden = false): Promise<string> {
+  const { stdin, stdout } = process;
+  if (!stdin.isTTY) {
+    return Promise.reject(
+      new Error(
+        'No interactive terminal: set SEED_ADMIN_EMAIL / SEED_ADMIN_PASSWORD, or run this in a normal terminal.',
+      ),
+    );
+  }
+  stdout.write(question);
+  return new Promise((resolve, reject) => {
+    let value = '';
+    stdin.setRawMode(true);
+    stdin.resume();
+    stdin.setEncoding('utf8');
+    const done = (err?: Error) => {
+      stdin.setRawMode(false);
+      stdin.pause();
+      stdin.removeListener('data', onData);
+      stdout.write('\n');
+      if (err) reject(err);
+      else resolve(value);
+    };
+    const onData = (chunk: string) => {
+      const chars = [...chunk];
+      for (let i = 0; i < chars.length; i++) {
+        const ch = chars[i];
+        if (ch === '\r' || ch === '\n') {
+          typeahead = chars
+            .slice(i + 1)
+            .join('')
+            .replace(/^\n/, ''); // \r\n counts as one Enter
+          return done();
+        }
+        if (ch === '\u0003') return done(new Error('Cancelled.')); // Ctrl+C
+        if (ch === '\u007f' || ch === '\b') {
+          if (value.length) {
+            value = value.slice(0, -1);
+            if (!hidden) stdout.write('\b \b');
+          }
+        } else if (ch >= ' ') {
+          value += ch;
+          if (!hidden) stdout.write(ch);
+        }
+      }
+    };
+    stdin.on('data', onData);
+    if (typeahead) {
+      const pending = typeahead;
+      typeahead = '';
+      onData(pending);
+    }
+  });
+}
+
+/** Where the seed is about to write, without credentials: `host/db`. */
+function describeTarget(uri: string): string {
+  const m = uri.match(/^mongodb(?:\+srv)?:\/\/(?:[^@/]*@)?([^/?]+)(?:\/([^?]*))?/);
+  return m ? `${m[1]}/${m[2] || 'test'}` : '(unparseable MONGO_URI)';
+}
+
+/**
+ * Admin credentials. Dev seed: env or the defaults. `--admin-only`: env, otherwise asked for in
+ * the terminal (password hidden and typed twice), so it never lands in shell history. The dev
+ * defaults copied from .env.example count as "not set" there, so they trigger the prompt.
+ */
+async function adminCredentials(): Promise<{ email: string; password: string }> {
+  let email = process.env.SEED_ADMIN_EMAIL;
+  let password = process.env.SEED_ADMIN_PASSWORD;
+  if (!ADMIN_ONLY)
+    return { email: (email ?? DEFAULT_ADMIN_EMAIL).toLowerCase(), password: password ?? DEFAULT_ADMIN_PASSWORD };
+
+  if (email?.toLowerCase() === DEFAULT_ADMIN_EMAIL) email = undefined;
+  if (password === DEFAULT_ADMIN_PASSWORD) password = undefined;
+  console.log(`Target database: ${describeTarget(env.MONGO_URI)}`);
+  if (!email) email = (await ask('Admin email: ')).trim();
+  if (!password) {
+    password = await ask('Admin password (hidden, 12+ characters): ', true);
+    if ((await ask('Repeat password: ', true)) !== password) throw new Error('Passwords do not match.');
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error('That is not a valid email address.');
+  if (password === DEFAULT_ADMIN_PASSWORD || password.length < 12) {
+    throw new Error('Use a strong password (12+ characters, not the dev default) for a real database.');
+  }
+  return { email: email.toLowerCase(), password };
+}
 
 type Palette = [number, number, number][];
 
@@ -178,21 +268,21 @@ async function removeSeriesCompletely(slug: string) {
 }
 
 async function main() {
-  if (ADMIN_ONLY && (ADMIN_PASSWORD === DEFAULT_ADMIN_PASSWORD || ADMIN_PASSWORD.length < 12)) {
-    throw new Error('Set SEED_ADMIN_PASSWORD to a strong password (12+ characters) before seeding a real database.');
-  }
+  const admin = await adminCredentials();
   await connectDb(env.MONGO_URI);
   await User.syncIndexes();
   await runMigrations();
 
   // ── Admin ──
-  const passwordHash = await bcrypt.hash(ADMIN_PASSWORD, 12);
+  const passwordHash = await bcrypt.hash(admin.password, 12);
   await User.findOneAndUpdate(
-    { email: ADMIN_EMAIL },
+    { email: admin.email },
     { $set: { name: 'Admin', role: 'admin', isBanned: false, passwordHash } },
     { upsert: true, setDefaultsOnInsert: true },
   );
-  console.log(`✔ admin user: ${ADMIN_EMAIL} / ${ADMIN_PASSWORD}`);
+  // Only the well-known dev default is ever echoed; a real password never is.
+  const shown = admin.password === DEFAULT_ADMIN_PASSWORD ? admin.password : '(password not shown)';
+  console.log(`✔ admin user: ${admin.email} / ${shown}`);
   if (ADMIN_ONLY) return;
 
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'fap-seed-'));

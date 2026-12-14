@@ -214,7 +214,7 @@ A series with `isMature: true` (and its episodes) is only visible to admins, the
 
 ### Production
 
-See [docs/DEPLOYMENT.md](../docs/DEPLOYMENT.md) (Render + Atlas + R2). Create the production admin from your PC with `MONGO_URI=<atlas uri> SEED_ADMIN_EMAIL=… SEED_ADMIN_PASSWORD=… npm run seed -- --admin-only`: no sample series, and it refuses the default or a short password.
+See [docs/DEPLOYMENT.md](../docs/DEPLOYMENT.md) (Render + Atlas + B2). Create the production admin from your PC with `npm run seed -- --admin-only` (with `MONGO_URI` in `.env` set to the Atlas string): it shows the target `host/db`, asks for the email and a hidden password (typed twice), never prints the password, creates no sample series and refuses a short password or the dev default.
 
 **Crash reporting (Sentry, free Developer plan, optional):**
 

@@ -1,5 +1,20 @@
 # Changelog
 
+## Production admin creation without exposing the password (2026-12-14)
+
+- `npm run seed -- --admin-only` now asks for the admin email and password in the terminal (password hidden, typed twice) instead of needing them on the command line, where they ended up in shell history.
+- It never prints a real password (only the dev default `admin12345` is still echoed by the plain dev seed). Before, it printed `email / password` on success.
+- It prints `Target database: <host>/<db>` (no credentials) before asking, so you can stop if it points at the wrong cluster or database.
+- With `--admin-only`, the dev defaults copied from `.env.example` (`admin@fap.local` / `admin12345`) count as "not set" and trigger the prompt. `SEED_ADMIN_EMAIL` / `SEED_ADMIN_PASSWORD` set to real values still work.
+- Refuses mismatched passwords, passwords under 12 characters, the dev default and an invalid email. Without a terminal (CI, mintty) it stops and says to set the env vars.
+
+### How to test
+```bash
+cd backend
+MONGO_URI=mongodb://127.0.0.1:27017/fap_seedtest npm run seed -- --admin-only   # asks; prints "(password not shown)"
+# then drop the throwaway db: mongosh fap_seedtest --eval "db.dropDatabase()"
+```
+
 ## Tested against a real Backblaze B2 bucket (2026-12-14)
 
 - **Storage driver suite against the real B2 bucket:** 10/10 pass. That covers presigned GET, range requests, streamed upload, presigned PUT, multipart through presigned part URLs with abort, and `Content-MD5` deletes.

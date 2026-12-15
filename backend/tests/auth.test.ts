@@ -1,5 +1,6 @@
 import request from 'supertest';
 import { createApp } from '../src/app';
+import { env } from '../src/config/env';
 import { clearDb, startDb, stopDb } from './helpers/db';
 import { createUser, login, PASSWORD } from './helpers/factory';
 
@@ -29,6 +30,22 @@ describe('auth', () => {
     expect(wrong.status).toBe(401);
     expect(unknown.status).toBe(401);
     expect(wrong.body.message).toBe(unknown.body.message);
+  });
+
+  it('refuses sign-ups when ALLOW_REGISTRATION is false, but existing accounts still sign in', async () => {
+    const user = await createUser('user');
+    env.ALLOW_REGISTRATION = false;
+    try {
+      const res = await request(app)
+        .post('/api/auth/register')
+        .send({ name: 'New', email: 'new@test.dev', password: 'a-long-password-1', dateOfBirth: '1990-01-01' });
+      expect(res.status).toBe(403);
+      expect(res.body.message).toMatch(/Sign-ups are closed/);
+      const ok = await request(app).post('/api/auth/login').send({ email: user.email, password: PASSWORD });
+      expect(ok.status).toBe(200);
+    } finally {
+      env.ALLOW_REGISTRATION = true;
+    }
   });
 
   it('validates the login body', async () => {

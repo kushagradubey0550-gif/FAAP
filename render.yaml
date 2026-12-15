@@ -34,6 +34,9 @@ services:
       # Heavy work (pdftoppm, ffmpeg) runs in the ingest CLI on your PC, never here.
       - key: SERVER_PDF_PROCESSING
         value: 'false'
+      # Personal server: no public sign-ups (sign in with the admin account created by the seed).
+      - key: ALLOW_REGISTRATION
+        value: 'false'
       - key: JWT_ACCESS_SECRET
         generateValue: true
       - key: JWT_REFRESH_SECRET

@@ -61,6 +61,7 @@ const updateMeSchema = z.object({
 });
 
 export async function register(req: Request, res: Response) {
+  if (!env.ALLOW_REGISTRATION) throw AppError.forbidden('Sign-ups are closed on this server');
   const body = parse(registerSchema, req.body);
   if (body.dateOfBirth.getTime() > birthCutoff(MIN_SIGNUP_AGE).getTime()) {
     throw AppError.badRequest(`You must be at least ${MIN_SIGNUP_AGE} to create an account`);

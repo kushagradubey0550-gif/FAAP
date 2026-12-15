@@ -100,6 +100,8 @@ const schema = z
      * development, off in production: on free hosts heavy work belongs in the ingest CLI.
      */
     SERVER_PDF_PROCESSING: z.enum(['auto', 'true', 'false']).default('auto'),
+    /** `false` closes sign-ups (personal server: only accounts that already exist, e.g. the seeded admin, can sign in). */
+    ALLOW_REGISTRATION: bool(true),
 
     PDF_DPI: int(130),
     PDF_MAX_SIZE_MB: int(200),

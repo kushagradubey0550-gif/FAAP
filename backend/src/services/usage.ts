@@ -1,8 +1,8 @@
 /**
  * Storage accounting against the free-tier budget (STORAGE_BUDGET_GB).
  *
- * Byte counts are not tracked by hand: `recompute*Bytes` ask storage for the real size of every
- * object an episode/series references, so the totals always match what is actually stored.
+ * `recompute*Bytes` add up the sizes saved with each object (reported by the uploader), and ask
+ * storage only for objects saved before sizes were recorded, so normal use makes no B2 Class B calls.
  * The admin dashboard and `fap-ingest usage` both read `storageUsage()`.
  */
 import type { Types } from 'mongoose';
@@ -15,22 +15,37 @@ import { storage } from './storage';
 export const WARN_PERCENT = 80;
 export const CRITICAL_PERCENT = 95;
 
-async function sumSizes(keys: (string | undefined | null)[]): Promise<number> {
-  const unique = [...new Set(keys.filter((k): k is string => !!k))];
-  const sizes = await mapLimit(unique, 8, (k) => storage.size(k));
-  return sizes.reduce<number>((total, s) => total + (s ?? 0), 0);
+/** A storage key and its size when already known (reported by the uploader and saved in the database). */
+type Sized = [key: string | undefined | null, bytes?: number | null];
+
+/**
+ * Total size of the given objects. Known sizes come from the database; storage is asked (a HeadObject,
+ * B2 Class B) only for keys saved before sizes were recorded.
+ */
+async function sumSizes(items: Sized[]): Promise<number> {
+  const seen = new Set<string>();
+  let total = 0;
+  const unknown: string[] = [];
+  for (const [key, bytes] of items) {
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    if (typeof bytes === 'number') total += bytes;
+    else unknown.push(key);
+  }
+  const sizes = await mapLimit(unknown, 8, (k) => storage.size(k));
+  return sizes.reduce<number>((sum, s) => sum + (s ?? 0), total);
 }
 
 /** Recomputes and saves Episode.storageBytes (pages, thumbs, thumbnail, original PDF, video) and pagesBytes. */
 export async function recomputeEpisodeBytes(episodeId: Types.ObjectId | string): Promise<number> {
-  const ep = await Episode.findById(episodeId).select('+pdfKey pages thumbnailKey video');
+  const ep = await Episode.findById(episodeId).select('+pdfKey pages thumbnailKey thumbnailBytes video');
   if (!ep) return 0;
-  const pagesBytes = await sumSizes(ep.pages.map((p) => p.key));
+  const pagesBytes = await sumSizes(ep.pages.map((p) => [p.key, p.bytes]));
   const otherBytes = await sumSizes([
-    ...ep.pages.map((p) => p.thumbKey),
-    ep.thumbnailKey,
-    ep.pdfKey,
-    ep.video?.source === 'r2' ? ep.video.key : undefined,
+    ...ep.pages.map((p): Sized => [p.thumbKey, p.thumbBytes]),
+    [ep.thumbnailKey, ep.thumbnailBytes],
+    [ep.pdfKey],
+    ep.video?.source === 'r2' ? [ep.video.key, ep.video.sizeBytes || undefined] : [undefined],
   ]);
   const bytes = pagesBytes + otherBytes;
   await Episode.updateOne({ _id: ep._id }, { $set: { storageBytes: bytes, pagesBytes } });
@@ -39,9 +54,12 @@ export async function recomputeEpisodeBytes(episodeId: Types.ObjectId | string):
 
 /** Recomputes and saves Series.storageBytes (cover + banner). */
 export async function recomputeSeriesBytes(seriesId: Types.ObjectId | string): Promise<number> {
-  const series = await Series.findById(seriesId).select('coverKey bannerKey');
+  const series = await Series.findById(seriesId).select('coverKey bannerKey coverBytes bannerBytes');
   if (!series) return 0;
-  const bytes = await sumSizes([series.coverKey, series.bannerKey]);
+  const bytes = await sumSizes([
+    [series.coverKey, series.coverBytes],
+    [series.bannerKey, series.bannerBytes],
+  ]);
   await Series.updateOne({ _id: series._id }, { $set: { storageBytes: bytes } });
   return bytes;
 }

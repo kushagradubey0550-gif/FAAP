@@ -1,7 +1,8 @@
 /**
  * Comic flow (all heavy work on this PC):
  *   pdftoppm -r <DPI> → sharp WebP (q80) + 300px thumbnail + 16:9 episode thumbnail
- *   → presigned PUTs straight to storage → /uploads/complete (server verifies every page exists).
+ *   → presigned PUTs straight to storage → /uploads/complete with every file's size, so the server
+ *   needs no storage reads (no Backblaze B2 Class B/C calls) to check or count them.
  *
  * Resumable: converted pages are cached in WORK_DIR, and uploaded keys are recorded in the state
  * file, so a re-run after a crash converts and uploads only what's missing.
@@ -201,9 +202,22 @@ export async function ingestComic(job: ComicJob, state: StateStore, opts: RunOpt
     bar.stop();
   }
 
+  // Sizes come from the local files we uploaded (each PUT returned 200), so the API trusts them.
+  const sizeOf = async (f: string) => (await fs.stat(f)).size;
+  const sizedPages = await Promise.all(
+    pages.map(async (p) => ({
+      ...p,
+      bytes: await sizeOf(path.join(workDir, 'pages', `${p.number}.webp`)),
+      thumbBytes: await sizeOf(path.join(workDir, 'thumbs', `${p.number}.webp`)),
+    })),
+  );
   const result = await api.complete({
     episodeId: episode.id,
-    comic: { pages, thumbnailKey: st.thumbnailKey },
+    comic: {
+      pages: sizedPages,
+      thumbnailKey: st.thumbnailKey,
+      thumbnailBytes: st.thumbnailKey ? await sizeOf(path.join(workDir, 'thumbnail.webp')) : undefined,
+    },
   });
   const publishStatus = await maybePublish(result, opts);
   state.set(stateKey, { ...st, status: 'done', completedAt: new Date().toISOString() });

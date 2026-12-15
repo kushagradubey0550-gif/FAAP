@@ -5,7 +5,7 @@ import { enqueuePdfJob } from '../jobs/pdfQueue';
 import { ACCESS_TYPES, CONTENT_TYPES, Episode, episodeKeys, type EpisodeDoc } from '../models/Episode';
 import { env } from '../config/env';
 import { Series } from '../models/Series';
-import { storePublicImage } from '../services/images';
+import { storePublicImageSized } from '../services/images';
 import { refreshSeriesStats } from '../services/series';
 import { storage } from '../services/storage';
 import { recomputeEpisodeBytes } from '../services/usage';
@@ -164,12 +164,14 @@ export async function reprocess(req: Request, res: Response) {
 export async function uploadThumbnail(req: Request, res: Response) {
   const episode = await loadEpisode(req.params.id as string);
   if (!req.file) throw AppError.badRequest('Attach an image in the "image" field');
-  episode.thumbnailKey = await storePublicImage({
+  const stored = await storePublicImageSized({
     buffer: req.file.buffer,
     keyPrefix: `${episodeKeys.publicPrefix(String(episode._id))}thumbnail`,
     preset: 'thumbnail',
     previousKey: episode.thumbnailKey,
   });
+  episode.thumbnailKey = stored.key;
+  episode.thumbnailBytes = stored.bytes;
   episode.thumbnailAuto = false;
   await episode.save();
   episode.storageBytes = await recomputeEpisodeBytes(episode._id);

@@ -32,6 +32,9 @@ export interface IPage {
   thumbKey: string;
   width: number;
   height: number;
+  /** Stored sizes reported by the uploader, so the API never has to ask storage (B2 Class B). */
+  bytes?: number;
+  thumbBytes?: number;
 }
 
 export interface IEpisode {
@@ -42,6 +45,8 @@ export interface IEpisode {
   title: string;
   /** Public storage key; exposed as thumbnailUrl. Auto-set from page 1 if the admin did not upload one. */
   thumbnailKey?: string;
+  /** Size of thumbnailKey, when the uploader reported it. */
+  thumbnailBytes?: number;
   /** True when thumbnailKey was generated from page 1 (so reprocessing may replace it). */
   thumbnailAuto: boolean;
   /** Comic pages (empty for video episodes). */
@@ -81,6 +86,8 @@ const pageSchema = new Schema<IPage>(
     thumbKey: { type: String, required: true },
     width: { type: Number, required: true },
     height: { type: Number, required: true },
+    bytes: { type: Number, min: 0 },
+    thumbBytes: { type: Number, min: 0 },
   },
   { _id: false },
 );
@@ -105,6 +112,7 @@ const episodeSchema = new Schema<IEpisode>(
     number: { type: Number, required: true, min: 0 },
     title: { type: String, required: true, trim: true, maxlength: 200 },
     thumbnailKey: String,
+    thumbnailBytes: { type: Number, min: 0 },
     thumbnailAuto: { type: Boolean, default: false },
     pages: { type: [pageSchema], default: [] },
     video: { type: videoSchema, default: undefined },

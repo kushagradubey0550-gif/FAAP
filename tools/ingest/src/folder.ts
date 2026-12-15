@@ -12,9 +12,11 @@
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import sharp from 'sharp';
 import { z } from 'zod';
 import { youtubeHelp } from './advice';
-import { api, type SeriesDto } from './api';
+import { api, putToStorage, type SeriesDto } from './api';
+import { BudgetStop } from './budget';
 import { parseVideoSource, type VideoSource } from './config';
 import { ingestComic } from './comic';
 import { findEpisode, type Outcome, type RunOptions } from './episodes';
@@ -205,7 +207,7 @@ async function ensureSeries(plan: PlannedSeries, state: StateStore, opts: RunOpt
     const st = state.get<SeriesState>(key);
     const fp = await fingerprint(plan.coverFile);
     if (!series.coverUrl || st?.coverFingerprint !== fp) {
-      series = await api.uploadCover(series.id, plan.coverFile);
+      series = await uploadSeriesImage(series.id, 'cover', plan.coverFile);
       state.set(key, { kind: 'series', seriesId: series.id, coverFingerprint: fp });
       log.ok('cover uploaded');
     }
@@ -323,6 +325,22 @@ async function projectBudget(
   }
 }
 
+/**
+ * Resizes a cover/banner here (same as the API's preset: WebP, cover-fit) and PUTs it straight to
+ * storage, so the image never passes through the API and no storage reads are needed.
+ */
+async function uploadSeriesImage(seriesId: string, role: 'cover' | 'banner', file: string): Promise<SeriesDto> {
+  const size = role === 'cover' ? { width: 600, height: 900 } : { width: 1600, height: 900 };
+  const webp = await sharp(file)
+    .rotate()
+    .resize({ ...size, fit: 'cover' })
+    .webp({ quality: 82 })
+    .toBuffer();
+  const { key, url } = await api.presignSeriesImage(seriesId, role);
+  await putToStorage(url, webp, 'image/webp', `upload ${role}`);
+  return api.completeSeriesImage(seriesId, role, key, webp.length);
+}
+
 async function guard(
   series: string,
   type: 'comic' | 'video',
@@ -333,6 +351,7 @@ async function guard(
   try {
     return await fn();
   } catch (err) {
+    if (err instanceof BudgetStop) throw err; // stop the whole run, not just this episode
     log.error((err as Error).message);
     return {
       series,

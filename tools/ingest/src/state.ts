@@ -43,10 +43,37 @@ export interface SeriesState {
   coverFingerprint?: string;
 }
 
-type Entry = ComicState | VideoState | SeriesState;
+/** Storage calls made today (GMT day), by Backblaze B2 transaction class. See budget.ts. */
+export interface B2CallsState {
+  kind: 'b2calls';
+  /** YYYY-MM-DD in GMT: B2 resets its daily caps at 00:00 GMT. */
+  day: string;
+  A: number;
+  B: number;
+  C: number;
+}
+
+type Entry = ComicState | VideoState | SeriesState | B2CallsState;
+
+/** Waits synchronously (the state file is written synchronously). */
+function pause(ms: number) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
 
 export class StateStore {
   private data: Record<string, Entry> = {};
+  private static readonly open_ = new Map<string, StateStore>();
+
+  /** One store per file, so every part of a run (episodes, budget) writes the same data. */
+  static open(file: string): StateStore {
+    const abs = path.resolve(file);
+    let store = StateStore.open_.get(abs);
+    if (!store) {
+      store = new StateStore(abs);
+      StateStore.open_.set(abs, store);
+    }
+    return store;
+  }
 
   constructor(private readonly file: string) {
     if (fs.existsSync(file)) {
@@ -80,6 +107,17 @@ export class StateStore {
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
     const tmp = `${this.file}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(this.data, null, 2));
-    fs.renameSync(tmp, this.file);
+    // Windows: antivirus or the search indexer can hold the file for a moment (EPERM/EBUSY on
+    // rename). Retry briefly instead of failing the episode.
+    for (let attempt = 1; ; attempt++) {
+      try {
+        fs.renameSync(tmp, this.file);
+        return;
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code;
+        if (!['EPERM', 'EBUSY', 'EACCES'].includes(code ?? '') || attempt >= 8) throw err;
+        pause(100 * attempt);
+      }
+    }
   }
 }

@@ -286,6 +286,9 @@ StaticPage {                                    // Phase 4: missing = built-in d
 - `GET /episodes/:id` → for videos adds `playback: { source:'r2', streamUrl } | { source:'youtube', youtubeId }`
 - `GET /home` → featured, latestComics, latestVideos, popular, genres
 - `POST /admin/uploads/presign` (single PUTs, multipart start, multipart resume), `POST /admin/uploads/complete`, `POST /admin/uploads/abort`
+  - `complete` accepts each file's size (`pages[].bytes`, `pages[].thumbBytes`, `thumbnailBytes`, video `sizeBytes`). With them the API makes no storage reads; without them it checks every file with a HeadObject.
+- `POST /admin/series/:id/image/presign` `{ role: cover|banner }` → `{ key, url }` (the uploader resizes to WebP itself), `POST /admin/series/:id/image/complete` `{ role, key, bytes }`
+- Every response carries `X-Storage-Calls: A=…;B=…;C=…`: the storage calls that request made, by Backblaze B2 transaction class (the ingest CLI's daily budget).
 - `GET /admin/storage/usage`
 - All admin routes also accept `X-Ingest-Key` (ingest CLI, admin scope only)
 

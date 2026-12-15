@@ -90,6 +90,8 @@ admin.patch('/series/:id', adminSeries.update);
 admin.delete('/series/:id', adminSeries.remove);
 admin.post('/series/:id/cover', imageUpload, adminSeries.uploadCover);
 admin.post('/series/:id/banner', imageUpload, adminSeries.uploadBanner);
+admin.post('/series/:id/image/presign', adminSeries.presignImage);
+admin.post('/series/:id/image/complete', adminSeries.completeImage);
 
 admin.get('/episodes', adminEpisodes.list);
 admin.post('/episodes', adminEpisodes.create);

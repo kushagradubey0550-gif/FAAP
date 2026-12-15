@@ -9,6 +9,7 @@ import { env } from '../src/config/env';
 import { extractYoutubeId } from '../src/controllers/uploadController';
 import { runMigrations } from '../src/jobs/migrations';
 import { Episode } from '../src/models/Episode';
+import { Series } from '../src/models/Series';
 import { usageLevel } from '../src/services/usage';
 import { clearDb, startDb, stopDb } from './helpers/db';
 import { createSeries } from './helpers/factory';
@@ -97,6 +98,8 @@ describe('direct comic upload (CLI flow)', () => {
       });
     expect(complete.status).toBe(200);
     expect(complete.body.data).toMatchObject({ processingStatus: 'ready', pageCount: 2, storageBytes: expectedBytes });
+    // Without reported sizes the API checks each file: 2 pages × (page + thumb) + the thumbnail.
+    expect(complete.headers['x-storage-calls']).toBe('A=0;B=5;C=0');
 
     await request(app).post(`/api/admin/episodes/${ep.id}/publish`).set(KEY).expect(200);
     const detail = await request(app).get(`/api/episodes/${ep.id}`);
@@ -122,6 +125,72 @@ describe('direct comic upload (CLI flow)', () => {
       .set(KEY)
       .send({ episodeId: ep.id, comic: { pages: [{ number: 2, width: 10, height: 10 }] } });
     expect(gap.status).toBe(400);
+  });
+
+  it('trusts reported sizes: complete makes no storage reads (B2 Class B/C)', async () => {
+    const ep = await newEpisode('comic');
+    const presign = await request(app)
+      .post('/api/admin/uploads/presign')
+      .set(KEY)
+      .send({
+        episodeId: ep.id,
+        files: [
+          { role: 'page', index: 1, contentType: 'image/webp' },
+          { role: 'pageThumb', index: 1, contentType: 'image/webp' },
+          { role: 'thumbnail', contentType: 'image/webp' },
+        ],
+      });
+    const uploads = presign.body.data.uploads as { role: string; key: string; url: string }[];
+    const sizes: Record<string, number> = {};
+    for (const u of uploads) {
+      const body = await webp(u.role === 'page' ? 60 : 20, u.role === 'page' ? 90 : 30);
+      sizes[u.role] = body.length;
+      await put(u.url, body, 'image/webp');
+    }
+    const complete = await request(app)
+      .post('/api/admin/uploads/complete')
+      .set(KEY)
+      .send({
+        episodeId: ep.id,
+        comic: {
+          pages: [{ number: 1, width: 60, height: 90, bytes: sizes.page, thumbBytes: sizes.pageThumb }],
+          thumbnailKey: uploads.find((u) => u.role === 'thumbnail')!.key,
+          thumbnailBytes: sizes.thumbnail,
+        },
+      });
+    expect(complete.status).toBe(200);
+    expect(complete.headers['x-storage-calls']).toBe('A=0;B=0;C=0');
+    expect(complete.body.data.storageBytes).toBe(sizes.page! + sizes.pageThumb! + sizes.thumbnail!);
+
+    const usage = await request(app).get('/api/admin/storage/usage').set(KEY);
+    expect(usage.headers['x-storage-calls']).toBe('A=0;B=0;C=0');
+  });
+
+  it('uploads a series cover straight to storage (presign + complete), no storage reads', async () => {
+    const series = await createSeries();
+    const presign = await request(app)
+      .post(`/api/admin/series/${series._id}/image/presign`)
+      .set(KEY)
+      .send({ role: 'cover' });
+    expect(presign.status).toBe(200);
+    const { key, url } = presign.body.data as { key: string; url: string };
+    const body = await webp(60, 90);
+    await put(url, body, 'image/webp');
+
+    const foreign = await request(app)
+      .post(`/api/admin/series/${series._id}/image/complete`)
+      .set(KEY)
+      .send({ role: 'cover', key: 'public/series/other/cover-1.webp', bytes: body.length });
+    expect(foreign.status).toBe(400);
+
+    const done = await request(app)
+      .post(`/api/admin/series/${series._id}/image/complete`)
+      .set(KEY)
+      .send({ role: 'cover', key, bytes: body.length });
+    expect(done.status).toBe(200);
+    expect(done.headers['x-storage-calls']).toBe('A=0;B=0;C=0');
+    expect((await fetch(done.body.data.coverUrl)).status).toBe(200);
+    expect((await Series.findById(series._id))!.storageBytes).toBe(body.length);
   });
 
   it("won't presign video roles for a comic episode", async () => {

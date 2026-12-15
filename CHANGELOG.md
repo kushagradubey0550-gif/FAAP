@@ -1,5 +1,35 @@
 # Changelog
 
+## Ingest without Backblaze B2 Class B/C calls (2026-12-15)
+
+### Why
+The first production ingest used about 3,580 Class B calls for 23 episodes, over B2's free 2,500 a day. Each episode's `/uploads/complete` sent a HeadObject for every page and thumbnail to check it existed (2 per page + 1), then the same again to add up sizes: about **4 Class B per page**. Once B2 started refusing them, completes failed with 500, and their retries spent more.
+
+### Backend
+- `/uploads/complete` takes each file's size from the uploader. With sizes it makes **no storage reads**; without them (older clients) it checks each file once and saves the sizes it found.
+- Sizes are saved with each page, thumbnail, cover and banner, so `recompute*Bytes` and usage need no storage calls (older records without sizes are checked once).
+- New `POST /admin/series/:id/image/presign` and `/image/complete`: covers and banners go straight to storage (no media through the API).
+- Every response has `X-Storage-Calls: A=…;B=…;C=…` (calls that request made, by B2 class).
+- Reading needs no API storage calls at all: listing and signing URLs are local. The phone downloads each page, cover and thumbnail from B2 once (1 Class B each) and then uses its disk cache.
+
+### Ingest CLI
+- Sends page, thumbnail and video sizes to `complete`; resizes the cover itself and uploads it with a presigned PUT.
+- Daily B2 budget in the state file (GMT day): PUTs count as Class A, and API-side calls come from `X-Storage-Calls`. Stops cleanly at 2,000 Class B or Class C (`B2_DAILY_LIMIT_B` / `_C`) with "run again after 5:30 AM IST". Also stops if B2 reports a cap is reached.
+- API calls run one at a time with `API_DELAY_MS` (300 ms) between them, and retry with backoff (5, 15, 30, 60, 90 s) on network errors, 429 (honours `Retry-After`) and 5xx.
+- New `status` (database only, no B2 calls) and `budget [--set B=…,C=…]` commands. `verify` shows its Class B cost, needs `--yes`, and refuses when today's budget can't cover it.
+- The state file write retries on Windows `EPERM`/`EBUSY` (antivirus or indexer briefly locking it), which had failed 3 episodes.
+
+### Tests
+- Backend 119/119: `complete` with sizes sends `X-Storage-Calls: A=0;B=0;C=0` (without: `B=5` for 2 pages); direct cover upload makes no reads; the driver counts PUT as A, HEAD as B, listing as C, and presigning as nothing.
+- Ingest 15/15.
+
+### How to test
+```bash
+cd backend && npx jest tests/uploads.test.ts tests/s3Driver.test.ts
+cd tools/ingest && npx tsx src/index.ts --env production budget
+cd tools/ingest && npx tsx src/index.ts --env production status --series my-first-series
+```
+
 ## Production admin creation without exposing the password (2026-12-14)
 
 - `npm run seed -- --admin-only` now asks for the admin email and password in the terminal (password hidden, typed twice) instead of needing them on the command line, where they ended up in shell history.

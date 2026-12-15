@@ -5,7 +5,8 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { config } from './config';
-import { retry } from './util';
+import { addCalls, BudgetStop, checkBudget, parseCallsHeader } from './budget';
+import { log, retry, sleep } from './util';
 
 export class ApiError extends Error {
   constructor(
@@ -85,31 +86,71 @@ export type FileRole =
   | { role: 'page' | 'pageThumb'; index: number; contentType: 'image/webp' }
   | { role: 'thumbnail'; contentType: 'image/webp' | 'image/jpeg' | 'image/png' };
 
-async function request<T>(method: string, urlPath: string, body?: unknown | FormData): Promise<T> {
+/** Waits between retries of an API call: covers a free host waking up (~1 min) or restarting. */
+const API_RETRY_WAITS_MS = [5_000, 15_000, 30_000, 60_000, 90_000];
+const RETRYABLE_STATUS = new Set([0, 408, 429, 500, 502, 503, 504]);
+
+/** API calls run one at a time, with API_DELAY_MS between them. */
+let apiQueue: Promise<unknown> = Promise.resolve();
+function serialized<T>(fn: () => Promise<T>): Promise<T> {
+  const run = apiQueue.then(fn, fn);
+  apiQueue = run.then(
+    () => sleep(config().API_DELAY_MS),
+    () => sleep(config().API_DELAY_MS),
+  );
+  return run;
+}
+
+async function sendOnce<T>(method: string, urlPath: string, body?: unknown | FormData): Promise<T> {
   const { API_URL, INGEST_API_KEY } = config();
-  return retry(`${method} ${urlPath}`, async () => {
-    let res: Response;
-    try {
-      const isForm = body instanceof FormData;
-      res = await fetch(`${API_URL}${urlPath}`, {
-        method,
-        headers: { 'X-Ingest-Key': INGEST_API_KEY, ...(body && !isForm ? { 'Content-Type': 'application/json' } : {}) },
-        body: body === undefined ? undefined : isForm ? body : JSON.stringify(body),
-        signal: AbortSignal.timeout(120_000),
-      });
-    } catch (err) {
-      throw new ApiError(`can't reach the API at ${API_URL} (${(err as Error).message})`, 0);
+  checkBudget();
+  let res: Response;
+  try {
+    const isForm = body instanceof FormData;
+    res = await fetch(`${API_URL}${urlPath}`, {
+      method,
+      headers: { 'X-Ingest-Key': INGEST_API_KEY, ...(body && !isForm ? { 'Content-Type': 'application/json' } : {}) },
+      body: body === undefined ? undefined : isForm ? body : JSON.stringify(body),
+      signal: AbortSignal.timeout(120_000),
+    });
+  } catch (err) {
+    throw new ApiError(`can't reach the API at ${API_URL} (${(err as Error).message})`, 0);
+  }
+  // Storage calls the API made for this request count against today's B2 budget.
+  addCalls(parseCallsHeader(res.headers.get('x-storage-calls')));
+  const json = (await res.json().catch(() => null)) as {
+    success?: boolean;
+    data?: T;
+    message?: string;
+    details?: unknown;
+  } | null;
+  if (!res.ok || !json?.success) {
+    const err = new ApiError(
+      json?.message ?? `HTTP ${res.status}`,
+      res.status,
+      json?.details,
+      RETRYABLE_STATUS.has(res.status),
+    );
+    const retryAfter = Number(res.headers.get('retry-after'));
+    if (res.status === 429 && retryAfter > 0) (err as ApiError & { waitMs?: number }).waitMs = retryAfter * 1000;
+    throw err;
+  }
+  return json.data as T;
+}
+
+async function request<T>(method: string, urlPath: string, body?: unknown | FormData): Promise<T> {
+  return serialized(async () => {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await sendOnce<T>(method, urlPath, body);
+      } catch (err) {
+        const e = err as ApiError & { waitMs?: number };
+        if (err instanceof BudgetStop || !e.retryable || attempt >= API_RETRY_WAITS_MS.length) throw err;
+        const wait = e.waitMs ?? API_RETRY_WAITS_MS[attempt]!;
+        log.warn(`${method} ${urlPath} failed (${e.message}); retrying in ${wait / 1000}s…`);
+        await sleep(wait);
+      }
     }
-    const json = (await res.json().catch(() => null)) as {
-      success?: boolean;
-      data?: T;
-      message?: string;
-      details?: unknown;
-    } | null;
-    if (!res.ok || !json?.success) {
-      throw new ApiError(json?.message ?? `HTTP ${res.status}`, res.status, json?.details);
-    }
-    return json.data as T;
   });
 }
 
@@ -125,6 +166,18 @@ export const api = {
   createSeries: (input: Record<string, unknown>) => request<SeriesDto>('POST', '/admin/series', input),
   updateSeries: (id: string, patch: Record<string, unknown>) =>
     request<SeriesDto>('PATCH', `/admin/series/${encodeURIComponent(id)}`, patch),
+  /** Presigned PUT for a cover/banner this CLI resized itself: the image never passes through the API. */
+  presignSeriesImage: (seriesId: string, role: 'cover' | 'banner') =>
+    request<{ key: string; url: string; contentType: 'image/webp' }>(
+      'POST',
+      `/admin/series/${seriesId}/image/presign`,
+      {
+        role,
+      },
+    ),
+  completeSeriesImage: (seriesId: string, role: 'cover' | 'banner', key: string, bytes: number) =>
+    request<SeriesDto>('POST', `/admin/series/${seriesId}/image/complete`, { role, key, bytes }),
+  /** Legacy: sends the image through the API (kept for older servers; the folder flow uses presign). */
   async uploadCover(seriesId: string, file: string): Promise<SeriesDto> {
     const form = new FormData();
     const ext = path.extname(file).toLowerCase();
@@ -169,6 +222,7 @@ export const api = {
 /** PUT a body to a presigned storage URL (with retries); returns the ETag. */
 export async function putToStorage(url: string, body: Buffer, contentType: string, label: string): Promise<string> {
   return retry(label, async () => {
+    checkBudget();
     let res: Response;
     try {
       res = await fetch(url, {
@@ -180,8 +234,17 @@ export async function putToStorage(url: string, body: Buffer, contentType: strin
     } catch (err) {
       throw new ApiError(`upload failed (${(err as Error).message})`, 0);
     }
+    addCalls({ A: 1 }); // PUT / UploadPart: B2 Class A (free)
     if (!res.ok) {
       const text = await res.text().catch(() => '');
+      if (/cap exceeded|transaction_cap/i.test(text)) {
+        throw new ApiError(
+          'Backblaze B2 refused the upload: a daily cap is reached. Run again after 5:30 AM IST.',
+          res.status,
+          undefined,
+          false,
+        );
+      }
       // 403/404 usually mean the presigned URL expired or the multipart upload is gone: not retryable here.
       throw new ApiError(`storage rejected the upload: HTTP ${res.status} ${text.slice(0, 200)}`, res.status);
     }

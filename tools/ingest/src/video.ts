@@ -415,6 +415,15 @@ export async function ingestVideo(job: VideoJob, state: StateStore, opts: RunOpt
     save();
   }
 
+  // Size of the uploaded episode thumbnail, if its file is still here (otherwise the API checks it).
+  const thumbnailSize = async (key: string | undefined) =>
+    key
+      ? fs.stat(path.join(workDir, 'thumbnail.webp')).then(
+          (x) => x.size,
+          () => undefined,
+        )
+      : undefined;
+
   let result;
   if (job.source === 'youtube') {
     result = await api.complete({
@@ -426,6 +435,7 @@ export async function ingestVideo(job: VideoJob, state: StateStore, opts: RunOpt
         width: info?.width ?? 0,
         height: info?.height ?? 0,
         thumbnailKey: st.thumbnailKey,
+        thumbnailBytes: await thumbnailSize(st.thumbnailKey),
       },
     });
   } else {
@@ -439,6 +449,9 @@ export async function ingestVideo(job: VideoJob, state: StateStore, opts: RunOpt
           width: out!.width,
           height: out!.height,
           thumbnailKey: st.thumbnailKey,
+          // Reported sizes: the API needs no storage reads (B2 Class B) to record them.
+          sizeBytes: out!.sizeBytes,
+          thumbnailBytes: await thumbnailSize(st.thumbnailKey),
           multipart: { uploadId: mp.uploadId, parts: mp.parts },
         },
       });

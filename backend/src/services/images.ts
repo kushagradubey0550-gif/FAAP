@@ -12,12 +12,19 @@ export const IMAGE_PRESETS = {
  * Normalizes an uploaded image to WebP, stores it under `public/…` with a unique
  * key (so caches never show the old one) and deletes the previous file.
  */
-export async function storePublicImage(opts: {
+export async function storePublicImage(opts: StoreImageOptions): Promise<string> {
+  return (await storePublicImageSized(opts)).key;
+}
+
+interface StoreImageOptions {
   buffer: Buffer;
   keyPrefix: string; // e.g. public/series/<id>/cover
   preset: keyof typeof IMAGE_PRESETS;
   previousKey?: string;
-}): Promise<string> {
+}
+
+/** Same as storePublicImage, and also returns the stored size (saved so usage needs no storage calls). */
+export async function storePublicImageSized(opts: StoreImageOptions): Promise<{ key: string; bytes: number }> {
   const { width, height } = IMAGE_PRESETS[opts.preset];
   let webp: Buffer;
   try {
@@ -32,5 +39,5 @@ export async function storePublicImage(opts: {
   const key = `${opts.keyPrefix}-${Date.now()}.webp`;
   await storage.putBuffer(key, webp, 'image/webp');
   if (opts.previousKey) await storage.delete(opts.previousKey).catch(() => undefined);
-  return key;
+  return { key, bytes: webp.length };
 }

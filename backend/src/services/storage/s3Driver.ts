@@ -18,6 +18,7 @@ import fs from 'node:fs/promises';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { useContentMd5 } from './contentMd5';
+import { countStorageCalls } from './storageCalls';
 import { assertSafeKey, type DirectUploads, type StorageDriver, type UploadedPart } from './types';
 
 /** SigV4 presigned URLs can live at most 7 days. */
@@ -61,6 +62,7 @@ export class S3StorageDriver implements StorageDriver, DirectUploads {
     };
     this.client = new S3Client({ ...base, endpoint: opts.endpoint });
     useContentMd5(this.client);
+    countStorageCalls(this.client);
     this.presignClient =
       opts.publicEndpoint && opts.publicEndpoint !== opts.endpoint
         ? new S3Client({ ...base, endpoint: opts.publicEndpoint })

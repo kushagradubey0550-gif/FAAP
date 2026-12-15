@@ -4,9 +4,10 @@ import { z } from 'zod';
 import { Episode, episodeKeys } from '../models/Episode';
 import { Series, SERIES_STATUSES } from '../models/Series';
 import { READING_DIRECTIONS, READING_MODES } from '../models/User';
-import { storePublicImage } from '../services/images';
+import { storePublicImageSized } from '../services/images';
 import { uniqueSlug } from '../services/series';
-import { storage } from '../services/storage';
+import { env } from '../config/env';
+import { storage, supportsDirectUploads } from '../services/storage';
 import { recomputeSeriesBytes } from '../services/usage';
 import { announceSeries, runInBackground } from '../services/notify';
 import { AppError } from '../utils/AppError';
@@ -125,16 +126,57 @@ function imageHandler(kind: 'cover' | 'banner') {
     const series = await loadSeries(req.params.id as string);
     if (!req.file) throw AppError.badRequest('Attach an image in the "image" field');
     const field = kind === 'cover' ? 'coverKey' : 'bannerKey';
-    series[field] = await storePublicImage({
+    const stored = await storePublicImageSized({
       buffer: req.file.buffer,
       keyPrefix: `public/series/${series._id}/${kind}`,
       preset: kind,
       previousKey: series[field],
     });
+    series[field] = stored.key;
+    series[kind === 'cover' ? 'coverBytes' : 'bannerBytes'] = stored.bytes;
     await series.save();
     series.storageBytes = await recomputeSeriesBytes(series._id);
     return ok(res, await serializeSeries(series, baseUrlOf(req)), { message: `${kind} updated` });
   };
+}
+
+const imageRole = z.enum(['cover', 'banner']);
+
+/**
+ * POST /admin/series/:id/image/presign { role } — a presigned PUT for a cover or banner the uploader
+ * has already resized to WebP itself (the ingest CLI), so the image never passes through the API.
+ */
+export async function presignImage(req: Request, res: Response) {
+  const series = await loadSeries(req.params.id as string);
+  if (!supportsDirectUploads(storage)) throw new AppError(501, 'Direct uploads need STORAGE_DRIVER=s3');
+  const { role } = parse(z.object({ role: imageRole }), req.body);
+  const key = `public/series/${series._id}/${role}-${Date.now()}.webp`;
+  const url = await storage.presignPut(key, 'image/webp', env.UPLOAD_URL_TTL_SECONDS);
+  return ok(res, { role, key, url, contentType: 'image/webp' });
+}
+
+/**
+ * POST /admin/series/:id/image/complete { role, key, bytes } — records an image uploaded with
+ * presignImage. Trusts the reported size (the uploader got a 200 from storage), so no storage reads.
+ */
+export async function completeImage(req: Request, res: Response) {
+  const series = await loadSeries(req.params.id as string);
+  const body = parse(
+    z.object({ role: imageRole, key: z.string().min(1).max(300), bytes: z.number().int().positive() }),
+    req.body,
+  );
+  const prefix = `public/series/${series._id}/${body.role}-`;
+  if (!body.key.startsWith(prefix) || !/^[0-9]+\.webp$/.test(body.key.slice(prefix.length))) {
+    throw AppError.badRequest('key must come from /image/presign');
+  }
+  const field = body.role === 'cover' ? 'coverKey' : 'bannerKey';
+  const previous = series[field];
+  series[field] = body.key;
+  series[body.role === 'cover' ? 'coverBytes' : 'bannerBytes'] = body.bytes;
+  await series.save();
+  if (previous && previous !== body.key) await storage.delete(previous).catch(() => undefined); // B2 Class A
+  series.storageBytes = await recomputeSeriesBytes(series._id);
+  return ok(res, await serializeSeries(series, baseUrlOf(req)), { message: `${body.role} updated` });
 }
 
 export const uploadCover = imageHandler('cover');

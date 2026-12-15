@@ -180,11 +180,15 @@ const completeSchema = z
               number: z.number().int().min(1),
               width: z.number().int().positive(),
               height: z.number().int().positive(),
+              /** Uploaded sizes (the CLI sends them): the API then needs no storage calls to check or count. */
+              bytes: z.number().int().min(0).optional(),
+              thumbBytes: z.number().int().min(0).optional(),
             }),
           )
           .min(1)
           .max(5000),
         thumbnailKey: thumbnailKeySchema,
+        thumbnailBytes: z.number().int().min(0).optional(),
       })
       .optional(),
     video: z
@@ -194,7 +198,9 @@ const completeSchema = z
           durationSec: z.number().min(0),
           width: z.number().int().min(0),
           height: z.number().int().min(0),
+          sizeBytes: z.number().int().positive().optional(),
           thumbnailKey: thumbnailKeySchema,
+          thumbnailBytes: z.number().int().min(0).optional(),
           multipart: z
             .object({
               uploadId: z.string().min(1),
@@ -209,18 +215,22 @@ const completeSchema = z
           width: z.number().int().min(0).default(0),
           height: z.number().int().min(0).default(0),
           thumbnailKey: thumbnailKeySchema,
+          thumbnailBytes: z.number().int().min(0).optional(),
         }),
       ])
       .optional(),
   })
   .refine((b) => !!b.comic !== !!b.video, { message: 'Send exactly one of: comic, video' });
 
-async function applyThumbnail(episode: EpisodeDoc, thumbnailKey: string | undefined) {
+async function applyThumbnail(episode: EpisodeDoc, thumbnailKey: string | undefined, thumbnailBytes?: number) {
   if (!thumbnailKey) return;
   if (!thumbnailKey.startsWith(episodeKeys.publicPrefix(String(episode._id)))) {
     throw AppError.badRequest('thumbnailKey must come from presign');
   }
-  if ((await storage.size(thumbnailKey)) === null) throw AppError.badRequest('Thumbnail was not uploaded');
+  // A reported size means the uploader got a 200 from storage for it: no HeadObject (B2 Class B) needed.
+  const size = thumbnailBytes ?? (await storage.size(thumbnailKey));
+  if (size === null) throw AppError.badRequest('Thumbnail was not uploaded');
+  episode.thumbnailBytes = size;
   if (episode.thumbnailKey && episode.thumbnailKey !== thumbnailKey) {
     await storage.delete(episode.thumbnailKey).catch(() => undefined);
   }
@@ -242,20 +252,28 @@ export async function complete(req: Request, res: Response) {
     const pages: IPage[] = body.comic.pages
       .map((p) => ({ ...p, key: episodeKeys.page(id, p.number), thumbKey: episodeKeys.thumb(id, p.number) }))
       .sort((a, b) => a.number - b.number);
-    const missing = (
-      await mapLimit(pages, 8, async (p) => {
-        const [full, thumb] = await Promise.all([storage.size(p.key), storage.size(p.thumbKey)]);
-        return full === null || thumb === null ? p.number : null;
-      })
-    ).filter((n): n is number => n !== null);
-    if (missing.length) throw AppError.badRequest('Some pages were not uploaded', { missingPages: missing });
+    // Uploaders that report every size (the ingest CLI) got a 200 from storage for each file, so the
+    // API trusts them and makes no storage calls. Others are checked with a HeadObject per file
+    // (2 B2 Class B calls per page), and the sizes found are saved.
+    const reported = pages.every((p) => p.bytes !== undefined && p.thumbBytes !== undefined);
+    if (!reported) {
+      const missing = (
+        await mapLimit(pages, 8, async (p) => {
+          const [full, thumb] = await Promise.all([storage.size(p.key), storage.size(p.thumbKey)]);
+          if (full !== null) p.bytes = full;
+          if (thumb !== null) p.thumbBytes = thumb;
+          return full === null || thumb === null ? p.number : null;
+        })
+      ).filter((n): n is number => n !== null);
+      if (missing.length) throw AppError.badRequest('Some pages were not uploaded', { missingPages: missing });
+    }
 
     // A shorter re-ingest leaves old pages behind: delete them.
     for (let n = pages.length + 1; n <= episode.pages.length; n++) {
       await storage.delete(episodeKeys.page(id, n)).catch(() => undefined);
       await storage.delete(episodeKeys.thumb(id, n)).catch(() => undefined);
     }
-    await applyThumbnail(episode, body.comic.thumbnailKey);
+    await applyThumbnail(episode, body.comic.thumbnailKey, body.comic.thumbnailBytes);
     episode.pages = pages;
     episode.pagesVersion += 1;
   } else if (body.video) {
@@ -265,7 +283,7 @@ export async function complete(req: Request, res: Response) {
 
     if (v.source === 'r2') {
       if (v.multipart) await directStorage().completeMultipartUpload(videoKey, v.multipart.uploadId, v.multipart.parts);
-      const sizeBytes = await storage.size(videoKey);
+      const sizeBytes = v.sizeBytes ?? (await storage.size(videoKey));
       if (sizeBytes === null) throw AppError.badRequest('Video file was not uploaded');
       episode.video = {
         source: 'r2',
@@ -290,7 +308,7 @@ export async function complete(req: Request, res: Response) {
         sizeBytes: 0,
       };
     }
-    await applyThumbnail(episode, v.thumbnailKey);
+    await applyThumbnail(episode, v.thumbnailKey, v.thumbnailBytes);
   }
 
   episode.processingStatus = 'ready';

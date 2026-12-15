@@ -8,6 +8,7 @@ import path from 'node:path';
 import { Command } from 'commander';
 import { egressAdvice, youtubeHelp } from './advice';
 import { api } from './api';
+import { BudgetStop, gmtDay, limits, setCalls, today } from './budget';
 import { ingestComic } from './comic';
 import { ingestFolder } from './folder';
 import { config, envFileName, loadEnvFile, parseVideoSource } from './config';
@@ -59,6 +60,7 @@ async function guarded(series: string, type: 'comic' | 'video', number: number, 
   try {
     return await fn();
   } catch (err) {
+    if (err instanceof BudgetStop) throw err;
     log.error((err as Error).message);
     return {
       series,
@@ -80,7 +82,7 @@ program
   .requiredOption('--file <pdf>', 'PDF file')
   .option('--title <title>', 'episode title')
   .action(async (o: { series: string; episode: number; file: string; title?: string }) => {
-    const state = new StateStore(config().stateFile);
+    const state = StateStore.open(config().stateFile);
     const series = await requireSeries(o.series);
     const outcome = await guarded(o.series, 'comic', o.episode, () =>
       ingestComic(
@@ -116,7 +118,7 @@ program
     }) => {
       const source = o.youtubeId ? 'youtube' : o.source ? parseVideoSource(o.source) : config().DEFAULT_VIDEO_SOURCE;
       if (source === 'youtube' && !o.youtubeId) throw new Error(youtubeHelp(o.file ?? 'the video'));
-      const state = new StateStore(config().stateFile);
+      const state = StateStore.open(config().stateFile);
       const series = await requireSeries(o.series);
       const outcome = await guarded(o.series, 'video', o.episode, () =>
         ingestVideo(
@@ -157,7 +159,7 @@ program
       allowOverBudget: boolean;
     }) => {
       if (o.only && o.only !== 'comics' && o.only !== 'videos') throw new Error('--only must be comics or videos');
-      const state = new StateStore(config().stateFile);
+      const state = StateStore.open(config().stateFile);
       const outcomes = await ingestFolder(o.dir, state, {
         ...runOpts(),
         series: o.series,
@@ -201,8 +203,29 @@ program
   .command('verify')
   .description('check every episode of a series exists in storage')
   .requiredOption('--series <slug>', 'series slug')
-  .action(async (o: { series: string }) => {
+  .option('--yes', 'run it even though it uses B2 Class B calls (one per file)', false)
+  .action(async (o: { series: string; yes: boolean }) => {
     const series = await requireSeries(o.series);
+    // The server checks each file with a HeadObject: 2 per page + thumbnails = B2 Class B calls.
+    const [comics, videos] = await Promise.all([
+      api.listEpisodes(series.id, 'comic'),
+      api.listEpisodes(series.id, 'video'),
+    ]);
+    const estimate = 2 + comics.reduce((n, e) => n + e.pageCount * 2 + 1, 0) + videos.reduce((n) => n + 2, 0);
+    const t = today();
+    const left = limits().B - t.B;
+    log.step(`verify costs about ${estimate} B2 Class B calls; ${Math.max(0, left)} left of today's ${limits().B}`);
+    if (estimate > left) {
+      throw new Error(
+        'not enough B2 Class B budget left today. Use `fap-ingest status` (no B2 calls) instead, or run verify after 5:30 AM IST.',
+      );
+    }
+    if (!o.yes) {
+      log.warn(
+        're-run with --yes to spend them, or use `fap-ingest status`, which checks the database only (no B2 calls)',
+      );
+      return;
+    }
     const r = await api.verify(series.id);
     console.log(
       table(
@@ -222,7 +245,62 @@ program
     process.exitCode = r.problems ? 1 : 0;
   });
 
+program
+  .command('status')
+  .description('episodes of a series as the server records them (database only: no B2 calls)')
+  .requiredOption('--series <slug>', 'series slug')
+  .action(async (o: { series: string }) => {
+    const series = await requireSeries(o.series);
+    const comics = await api.listEpisodes(series.id, 'comic');
+    const videos = await api.listEpisodes(series.id, 'video');
+    const rows = [...comics, ...videos].map((e) => [
+      e.contentType,
+      e.number,
+      e.processingStatus ?? '-',
+      e.publishStatus,
+      e.contentType === 'comic' ? e.pageCount : '',
+      formatBytes(e.storageBytes),
+    ]);
+    console.log(table(['type', 'ep', 'processing', 'publish', 'pages', 'size'], rows));
+    const ready = [...comics, ...videos].filter((e) => e.processingStatus === 'ready').length;
+    log.step(`${ready} of ${comics.length + videos.length} episodes ready`);
+  });
+
+program
+  .command('budget')
+  .description("today's Backblaze B2 calls by class (GMT day) vs the stop limits")
+  .option('--set <counts>', "overwrite today's counts, e.g. B=3579,C=0 (copy them from B2 → Caps & Alerts)")
+  .action((o: { set?: string }) => {
+    if (o.set) {
+      const parsed: Record<string, number> = {};
+      for (const part of o.set.split(',')) {
+        const m = /^\s*([ABC])\s*=\s*(\d+)\s*$/i.exec(part);
+        if (!m) throw new Error(`--set: expected e.g. B=3579,C=0, got "${part}"`);
+        parsed[m[1]!.toUpperCase()] = Number(m[2]);
+      }
+      setCalls(parsed);
+    }
+    const t = today();
+    const l = limits();
+    console.log(
+      table(
+        ['class', 'used today', 'stop at', 'B2 free cap'],
+        [
+          ['A (uploads, deletes)', t.A, '-', 'free, unlimited'],
+          ['B (downloads, HEAD)', t.B, l.B, 2500],
+          ['C (listing)', t.C, l.C, 2500],
+        ],
+      ),
+    );
+    log.step(`day ${gmtDay()} (GMT); counts reset at 00:00 GMT = 5:30 AM IST. Reading in the app also uses Class B.`);
+  });
+
 program.parseAsync().catch((err: unknown) => {
+  if (err instanceof BudgetStop) {
+    log.warn(err.message);
+    process.exitCode = 2;
+    return;
+  }
   log.error(err instanceof Error ? err.message : String(err));
   process.exitCode = 1;
 });

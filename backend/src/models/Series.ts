@@ -11,6 +11,9 @@ export interface ISeries {
   /** Storage keys (public/…). The API exposes them as coverUrl / bannerUrl. */
   coverKey?: string;
   bannerKey?: string;
+  /** Stored sizes of coverKey / bannerKey, so usage needs no storage calls. */
+  coverBytes?: number;
+  bannerBytes?: number;
   genres: string[];
   status: SeriesStatus;
   /** Default reader mode/direction for this series (content is mixed: webtoon, manga, western). */
@@ -43,6 +46,8 @@ const seriesSchema = new Schema<ISeries>(
     description: { type: String, default: '', maxlength: 5000 },
     coverKey: String,
     bannerKey: String,
+    coverBytes: { type: Number, min: 0 },
+    bannerBytes: { type: Number, min: 0 },
     genres: { type: [String], default: [], index: true },
     status: { type: String, enum: SERIES_STATUSES, default: 'ongoing' },
     readingMode: { type: String, enum: READING_MODES, default: 'vertical' },

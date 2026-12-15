@@ -3,6 +3,7 @@ import express from 'express';
 import helmet from 'helmet';
 import morgan from 'morgan';
 import { env } from './config/env';
+import { storageCallsHeader } from './services/storage/storageCalls';
 import * as pages from './controllers/pageController';
 import * as share from './controllers/shareController';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler';
@@ -25,6 +26,7 @@ export function createApp() {
     }),
   );
   app.use(express.json({ limit: '1mb' }));
+  app.use(storageCallsHeader);
   if (!env.isTest) app.use(morgan(env.isProd ? 'combined' : 'dev'));
 
   app.get('/health', (_req, res) => {

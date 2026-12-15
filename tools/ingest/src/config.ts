@@ -81,6 +81,11 @@ const schema = z.object({
 
   PAGE_CONCURRENCY: int(4),
   UPLOAD_CONCURRENCY: int(2),
+  /** Pause after each API call (ms). API calls run one at a time, so a sleeping free host isn't flooded. */
+  API_DELAY_MS: z.coerce.number().int().min(0).default(300),
+  /** Stop a run before Backblaze B2's free daily caps (2,500 each; resets 00:00 GMT = 5:30 AM IST). */
+  B2_DAILY_LIMIT_B: int(2000),
+  B2_DAILY_LIMIT_C: int(2000),
 
   /** Resume state (which episodes/parts are done). Relative paths resolve against the cwd. */
   STATE_FILE: z.string().default('.ingest-state.json'),

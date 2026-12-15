@@ -15,6 +15,7 @@ import { DeleteObjectsCommand, S3Client } from '@aws-sdk/client-s3';
 import { detectStorageProvider, withScheme } from '../src/config/env';
 import { useContentMd5 } from '../src/services/storage/contentMd5';
 import { S3StorageDriver } from '../src/services/storage/s3Driver';
+import { classifyCommand, withStorageCallCount } from '../src/services/storage/storageCalls';
 
 // s3rver ships without type definitions.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -74,6 +75,25 @@ describe(`S3 storage driver (${external ? 'external endpoint' : 's3rver'})`, () 
     expect(res.status).toBe(200);
     expect(res.headers.get('content-type')).toBe('image/webp');
     expect(Buffer.from(await res.arrayBuffer()).equals(body)).toBe(true);
+  });
+
+  it('counts storage calls by B2 class; presigning counts nothing', async () => {
+    const key = `${prefix}count/1.webp`;
+    const put = await withStorageCallCount(() => driver.putBuffer(key, Buffer.from('x'), 'image/webp'));
+    expect(put.calls).toEqual({ A: 1, B: 0, C: 0 });
+    const head = await withStorageCallCount(() => driver.size(key));
+    expect(head).toEqual({ result: 1, calls: { A: 0, B: 1, C: 0 } });
+    const sign = await withStorageCallCount(async () => {
+      await driver.signedUrl(key);
+      await driver.publicUrl(key);
+      await driver.presignPut(`${prefix}count/2.webp`, 'image/webp', 60);
+    });
+    expect(sign.calls).toEqual({ A: 0, B: 0, C: 0 });
+    const del = await withStorageCallCount(() => driver.deletePrefix(`${prefix}count/`));
+    expect(del.calls.C).toBeGreaterThanOrEqual(1); // listing
+    expect(classifyCommand('ListObjectsV2Command')).toBe('C');
+    expect(classifyCommand('GetObjectCommand')).toBe('B');
+    expect(classifyCommand('DeleteObjectsCommand')).toBe('A');
   });
 
   it('supports HTTP range requests on presigned URLs (needed for video seeking)', async () => {

@@ -27,7 +27,9 @@ fap-ingest comic  --series <slug> --episode <n> --title "..." --file ep.pdf
 fap-ingest video  --series <slug> --episode <n> --title "..." --file ep.mp4 [--source storage|youtube] [--youtube-id <id|url>] [--target-mb <n>]
 fap-ingest folder --dir ./content [--series <slug>] [--only comics|videos] [--target-mb <n>]
 fap-ingest usage                     # storage used vs the budget (warns at 80% / 95%), B2 download allowance
-fap-ingest verify --series <slug>    # every file the DB references exists in storage
+fap-ingest status --series <slug>    # episodes as the server records them (database only: no B2 calls)
+fap-ingest budget [--set B=3579,C=0] # today's B2 calls by class (GMT day) vs the stop limits
+fap-ingest verify --series <slug> --yes  # every file the DB references exists in storage (1 B2 Class B call per file)
 ```
 
 Global flags (put them before the command): `--dry-run` (convert nothing, upload nothing, show page counts and estimated sizes), `--force` (re-ingest episodes that are already ready), `--publish` (publish after a successful ingest). Video-only: `--allow-over-budget`.
@@ -110,6 +112,16 @@ YouTube episodes skip compression and upload: only the id is stored, plus a thum
 - Episodes that are already **ready** are skipped (use `--force` to redo them).
 - `.ingest-state.json` (in the current folder) records uploaded page files and finished multipart parts with their ETags. It's written atomically, so a crash can't corrupt it.
 - Converted pages and compressed videos are cached in `WORK_DIR` (default `%TEMP%\fap-ingest`) until their upload completes. A re-run after a crash or a network drop reuses the conversion and uploads only the missing files or parts. If the storage upload session has expired, the upload starts over automatically.
+
+## Backblaze B2 daily call budget
+
+B2's free tier allows **2,500 Class B** (downloads, HeadObject) and **2,500 Class C** (listing) calls a day; **Class A** (uploads, deletes) is free and unlimited. Caps reset at **00:00 GMT (5:30 AM IST)**.
+
+- **Normal ingest uses no Class B or C calls.** Pages, thumbnails and covers go straight to B2 with presigned PUTs (Class A), and the CLI reports each file's size to `/uploads/complete`, so the API trusts them instead of checking every file. Covers are resized here and uploaded directly too; no media passes through the API.
+- **Counting:** the state file keeps today's counts: every PUT is Class A, and the API reports what it used per request (`X-Storage-Calls: A=…;B=…;C=…`). `fap-ingest budget` shows them; `--set` copies the B2 dashboard's numbers in.
+- **Stopping:** a run stops cleanly at `B2_DAILY_LIMIT_B` / `B2_DAILY_LIMIT_C` (default 2,000 each) with "run again after 5:30 AM IST". Re-running resumes where it stopped.
+- **Gentle on the API:** API calls run one at a time with `API_DELAY_MS` (default 300 ms) between them, and retry with backoff (5 s → 90 s) while a free host wakes up or restarts. Uploads to B2 run `UPLOAD_CONCURRENCY` at a time.
+- **Reading in the app also uses Class B:** the phone downloads each page, cover and thumbnail from B2 once (1 Class B each), then reuses its disk cache. `verify` costs 1 Class B per file, so it asks for `--yes` and refuses when today's budget can't cover it; `status` checks the database instead.
 
 ## Storage budget
 
